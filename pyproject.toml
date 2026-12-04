@@ -4,11 +4,11 @@ version = "0.0.0"
 description = "Telegram chat <-> Devin sessions bridge"
 requires-python = ">=3.12"
 dependencies = [
-    "fastapi==0.163.1",
-    "httpx==0.28.1",
+    "fastapi==0.165.0",
+    "httpx==0.29.0",
     "Pillow==13.0.0",
     "pydantic-settings==2.16.3",
-    "uvicorn[standard]==0.54.0",
+    "uvicorn[standard]==0.55.0",
 ]
 
 # the app runs from a checkout and is never packaged, so non-runtime deps
