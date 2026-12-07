@@ -2854,10 +2854,19 @@ class Bridge:
             reply_to_message_id=_int(callback_message.get("message_id")) or None,
         )
         self._index_outbound_many(chat_id, conv_key, results)
+        # keep URL rows (an approval deep-link survives the expansion);
+        # only the consumed Show more callback button goes away
+        original = callback_message.get("reply_markup") or {}
+        url_rows = [
+            [btn for btn in row if "url" in btn]
+            for row in original.get("inline_keyboard", [])  # type: ignore[union-attr]
+        ]
+        url_rows = [row for row in url_rows if row]
         try:
             await self.telegram.edit_message_reply_markup(
                 chat_id,
                 _int(callback_message.get("message_id")),
+                {"inline_keyboard": url_rows} if url_rows else None,
             )
         except (RuntimeError, httpx.HTTPError):
             logger.debug("Failed to clear long-text keyboard", exc_info=True)

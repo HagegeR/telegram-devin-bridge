@@ -8,6 +8,17 @@ and deployment update channels.
 
 ## [Unreleased]
 
+### Added
+
+- **Approval cards are one tap away**: when Devin reports a change is
+  waiting for approval on a UI card (automation updates and similar —
+  the v3 API exposes no card or approval endpoint, so in-chat approval
+  is impossible), the reply and the `· approval` finish notice both
+  carry a `✅ Open approval in Devin ↗` button deep-linking the session.
+  The preamble now also requires yes/no and approve/reject decisions to
+  be offered as `OPTIONS:` buttons rather than prose questions.
+
+
 ### Fixed
 
 - **Live local sessions keep their admin gate after a platform flip**:

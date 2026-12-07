@@ -31,8 +31,9 @@ from app.store import Conversation, HistoryEntry, Store
 
 SYSTEM_PREAMBLE = (
     "You are chatting with a user over Telegram via a bridge. Keep replies concise. "
-    "Telegram renders Markdown. When you need the user to pick between a small set "
-    "of options, end your message with one line exactly like `OPTIONS: first option | "
+    "Telegram renders Markdown. When you ask the user a question or present a "
+    "decision — including yes/no confirmations and approve/reject choices — end "
+    "your message with one line exactly like `OPTIONS: first option | "
     "second option | third option` (max 8, each under 100 chars); the bridge turns it "
     "into buttons. When several options can apply at once, use `OPTIONS+:` instead "
     "— option taps toggle a ✅ and a Done button submits the checked set. "
