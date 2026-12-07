@@ -8,6 +8,8 @@ and deployment update channels.
 
 ## [Unreleased]
 
+## [v3.4.0] - 2026-12-08
+
 ### Added
 
 - **Approval cards are one tap away**: when Devin reports a change is
