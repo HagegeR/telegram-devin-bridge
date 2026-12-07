@@ -30,7 +30,7 @@ from app.clients import (
     TelegramClient,
     TelegramTargetGone,
 )
-from app.commands import SYSTEM_PREAMBLE, handle_command
+from app.commands import LOCAL_SYSTEM_PREAMBLE, SYSTEM_PREAMBLE, handle_command
 from app.config import Settings
 from app.formatting import (
     chunk,
@@ -42,6 +42,7 @@ from app.formatting import (
     normalize_rich_linebreaks,
     parse_rich_segments,
 )
+from app.local import LocalClient
 from app.main import Bridge, create_app
 from app.store import Store
 from app.watcher import SessionWatcher
@@ -8205,6 +8206,76 @@ async def test_attachment_photo_document_and_download_fallback(tmp_path: Path) -
 
 
 @pytest.mark.asyncio
+async def test_local_file_attachment_delivers_document(tmp_path: Path) -> None:
+    artifact = tmp_path / "local artifact.txt"
+    artifact.write_bytes(b"local artifact bytes")
+    store = Store(":memory:")
+    store.save_conversation(
+        conv_key="222", chat_id=222, thread_id=None, session_id="local:x",
+        session_url="local", title="title",
+    )
+    conversation = store.get_conversation("222")
+    assert conversation is not None
+    telegram = _FakeTelegram()
+    watcher = SessionWatcher(
+        conversation,
+        store,
+        LocalClient(cwd=str(tmp_path / "lw")),  # type: ignore[arg-type]
+        telegram,
+        settings(tmp_path),
+    )
+    await watcher._deliver(
+        DevinMessage(
+            "devin_message",
+            "local-file",
+            f'Here is the file\nATTACHMENT:{{"url":"{artifact.as_uri()}"}}',
+            None,
+        ),
+        SessionState("finished", "title", None, []),
+    )
+    assert telegram.documents[0]["filename"] == "local artifact.txt"
+    assert telegram.documents[0]["content"] == b"local artifact bytes"
+    assert "ATTACHMENT:" not in str(telegram.sent[-1]["text"])
+
+
+@pytest.mark.asyncio
+async def test_local_file_attachment_html_served_as_report_link(
+    tmp_path: Path,
+) -> None:
+    artifact = tmp_path / "report.html"
+    artifact.write_bytes(b"<h1>local report</h1>")
+    store = Store(":memory:")
+    store.save_conversation(
+        conv_key="222", chat_id=222, thread_id=None, session_id="local:x",
+        session_url="local", title="title",
+    )
+    conversation = store.get_conversation("222")
+    assert conversation is not None
+    telegram = _FakeTelegram()
+    watcher = SessionWatcher(
+        conversation,
+        store,
+        LocalClient(cwd=str(tmp_path / "lw")),  # type: ignore[arg-type]
+        telegram,
+        settings(tmp_path),
+    )
+    await watcher._deliver(
+        DevinMessage(
+            "devin_message",
+            "local-html",
+            f'ATTACHMENT:{{"url":"{artifact.as_uri()}"}}',
+            None,
+        ),
+        SessionState("finished", "title", None, []),
+    )
+    assert not telegram.documents
+    markup = cast(dict[str, object], telegram.sent[-1]["reply_markup"])
+    keyboard = cast(list[list[dict[str, str]]], markup["inline_keyboard"])
+    assert keyboard[0][0]["text"] == "Open report.html"
+    assert keyboard[0][0]["url"].startswith("http://localhost/r/")
+
+
+@pytest.mark.asyncio
 async def test_attachment_url_matching_strips_markdown_punctuation(
     tmp_path: Path,
 ) -> None:
@@ -10546,6 +10617,9 @@ def test_markdown_v2_expandable_quote_closer_line() -> None:
 
 def test_preamble_documents_every_marker() -> None:
     # Any capability the bridge supports must be taught to fresh sessions.
+    assert "ATTACHMENT:" in LOCAL_SYSTEM_PREAMBLE
+    assert "file:///" in LOCAL_SYSTEM_PREAMBLE
+    assert LOCAL_SYSTEM_PREAMBLE != SYSTEM_PREAMBLE
     for marker in (
         "OPTIONS:",
         "OPTIONS+:",
@@ -11045,7 +11119,7 @@ async def test_goal_command_creates_session_on_local_chat(tmp_path: Path) -> Non
 
     runtime.start_watcher = noop_watcher  # type: ignore[method-assign]
     await handle_command(runtime, message("/goal ship it"), "/goal ship it")
-    assert created[0]["prompt"] == SYSTEM_PREAMBLE
+    assert created[0]["prompt"] == LOCAL_SYSTEM_PREAMBLE
     assert created[0]["suppress_prompt"] is True
     assert sent == [("local:new1", "/goal ship it")]
     assert telegram.reactions[-1] == "👀"
@@ -11954,6 +12028,7 @@ async def test_local_attachment_saved_on_host(tmp_path: Path) -> None:
     photo["photo"] = [{"file_id": "file-1", "width": 1, "height": 1}]
     await runtime.handle_message(photo)
     assert created
+    assert created[0].startswith(LOCAL_SYSTEM_PREAMBLE)
     attached = next(
         line for line in created[0].splitlines() if "Attached file:" in line
     )

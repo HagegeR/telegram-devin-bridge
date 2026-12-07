@@ -2,8 +2,9 @@
 
 Prototype scope: one long-lived `devin acp` subprocess per session on the
 host where the bridge runs. Sessions are in-memory (a bridge restart kills
-them), there is no cloud URL, attachments are saved on the host and
-handed to the agent by path, and settings like repos/acu don't apply —
+them), there is no cloud URL, inbound attachments are saved on the host and
+handed to the agent by path, outbound files come back through explicit
+`file://` attachment markers, and settings like repos/acu don't apply —
 the CLI's own mode/model config does.
 """
 
@@ -12,12 +13,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import mimetypes
 import os
 import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import unquote, urlparse
 
 from app.clients import DevinMessage, SessionState
 
@@ -168,6 +171,11 @@ class _AcpSession:
     @property
     def running(self) -> bool:
         return self.turns > 0 or self.cli_working
+
+
+# Telegram sendDocument caps bot uploads at 50 MB — reads stop at cap+1
+# so an oversized host file never lands whole in memory first
+_LOCAL_ATTACHMENT_MAX_BYTES = 50 * 1024 * 1024
 
 
 # detached sessions stay addressable for /resume, but bound them: each
@@ -1754,8 +1762,33 @@ class LocalClient:
     async def upload_attachment(self, *_: object, **__: object) -> str:
         raise RuntimeError("attachments are not supported on local sessions")
 
-    async def download_attachment(self, url: str) -> tuple[bytes, str]:
-        return b"", "file"
+    async def download_attachment(self, url: str) -> tuple[bytes, str] | None:
+        parsed = urlparse(url)
+        if (
+            parsed.scheme != "file"
+            or parsed.netloc.lower() not in {"", "localhost"}
+            or parsed.query
+            or parsed.fragment
+        ):
+            return None
+        path = Path(unquote(parsed.path))
+        if not path.is_absolute() or not path.is_file():
+            return None
+
+        def read_limited() -> bytes:
+            with path.open("rb") as handle:
+                return handle.read(_LOCAL_ATTACHMENT_MAX_BYTES + 1)
+
+        try:
+            content = await asyncio.to_thread(read_limited)
+        except OSError:
+            return None
+        if len(content) > _LOCAL_ATTACHMENT_MAX_BYTES:
+            return None
+        content_type = (
+            mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        )
+        return content, content_type
 
     async def fetch_github_pr(
         self, url: str, token: str | None = None

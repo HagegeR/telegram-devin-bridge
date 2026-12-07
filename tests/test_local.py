@@ -2287,3 +2287,22 @@ async def test_suppressed_first_turn_is_hidden(
     assert not any("the preamble" in m.message for m in state.messages)
     await shell_client.send_message(session_id, "/goal tick forever")
     await _wait_for(shell_client, session_id, "tick 0")
+
+@pytest.mark.asyncio
+async def test_download_attachment_reads_file_urls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = LocalClient(cwd=str(tmp_path / "cwd"))
+    artifact = tmp_path / "report file.html"
+    artifact.write_bytes(b"<h1>local</h1>")
+
+    assert await client.download_attachment(artifact.as_uri()) == (
+        b"<h1>local</h1>",
+        "text/html",
+    )
+    assert await client.download_attachment("https://app.devin.ai/attachments/1/x") is None
+    assert await client.download_attachment("file:///definitely/missing") is None
+    assert await client.download_attachment("file://remote-host/etc/passwd") is None
+
+    monkeypatch.setattr("app.local._LOCAL_ATTACHMENT_MAX_BYTES", 3)
+    assert await client.download_attachment(artifact.as_uri()) is None

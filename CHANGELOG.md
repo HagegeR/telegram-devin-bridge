@@ -33,6 +33,13 @@ and deployment update channels.
 
 ### Added
 
+- **Local sessions can send host files**: the local preamble now teaches
+  agents to emit `ATTACHMENT:{"url":"file:///absolute/path"}` for
+  user-facing files instead of only naming a path Telegram cannot open.
+  The bridge reads explicit local file URLs (regular files up to 50 MB)
+  and reuses the existing photo/document delivery path; HTML files get
+  the usual Open button. Cloud attachment handling is unchanged.
+
 - **Rate-limit recovery policy for local sessions**: when a
   `session/prompt` call fails with `-32010` (free model rate limit), a
   per-chat policy decides what happens next — `ask` keeps the existing

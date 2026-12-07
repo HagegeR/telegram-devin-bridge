@@ -133,7 +133,7 @@ alive, and stops when `status_enum` is not `working`/`resumed`/`resume_requested
 - React 🫡 on each user message once the bridge has staged it — the 🫡 emulates the second checkmark the Bot API cannot send (no checkmark emoji exists in Telegram's reaction whitelist) — then 👀 once the send/session-create has actually delivered the text to the agent (`set_message_reaction`), start typing. A voice/audio/video_note staged through transcription can't be marked until the transcript exists, so it gets ✍ when transcription starts and the 🫡 follows once the turn is queued.
 - A `handle_user_turn` failure posts `⚠ Couldn't process that message: <reason>` to the chat. A retryable failure keeps the turn in `queued_turns` (suffix "The turn will be retried with the next message or status change.") and marks nothing — the 🫡 stays honest while the turn may still land. A client-side 4xx is terminal unless it is a credential or transient code (401, 403, 408, 425, 429 stay retryable): the turn and its durable `pending_updates` rows are dropped (no requeue, no boot replay — a retry would fail identically), the suffix is "Use /retry.", and every feeding message is marked 👎 — the same terminal mark the `expired` finish applies.
 - If message has `photo` (largest size) or `document` (<= 20 MB, Telegram getFile limit): download, `upload_attachment`, and prepend `Attached file: <url>` (+ original filename) to the text/caption.
-- If conversation has no active session (or its `status_enum` is `expired`, or the send below fails with 404/410 -> auto-create new; `finished`/`blocked`/suspended sessions resume when messaged and keep their context): `create_session(prompt=SYSTEM_PREAMBLE + text, title=f"Telegram: {first 60 chars}")`, insert into `conversations` + `session_history`, reply with `Started session: <url>` (silent).
+- If conversation has no active session (or its `status_enum` is `expired`, or the send below fails with 404/410 -> auto-create new; `finished`/`blocked`/suspended sessions resume when messaged and keep their context): `create_session(prompt=preamble_for_platform(chat platform) + text, title=f"Telegram: {first 60 chars}")` — `SYSTEM_PREAMBLE` for cloud sessions, `LOCAL_SYSTEM_PREAMBLE` for local ones — insert into `conversations` + `session_history`, reply with `Started session: <url>` (silent).
   - `SYSTEM_PREAMBLE` (constant in `commands.py`): "You are chatting with a user over Telegram via a bridge. Keep replies concise. Telegram renders Markdown. When you need the user to pick between a small set of options, end your message with one line exactly like `OPTIONS: first option | second option | third option` (max 8, each under 100 chars); the bridge turns it into buttons. When several options can apply at once, use `OPTIONS+:` instead — option taps toggle a ✅ and a Done button submits the checked set. For rich or long results (tables, charts, reports), attach a self-contained .html file; the bridge serves it and adds an Open button. To collapse a long section inline, use a Telegram expandable quote: first line prefixed `**>`, the rest prefixed `>`, and end with `||`. Inline `||spoiler||` hides text until tapped. Markers that render native blocks: `DETAILS: <summary>` on its own line, then content lines, then `END DETAILS` gives a tap-to-expand section; `TABLE:` on its own line, then `| col | col |` pipe rows, then `END TABLE` gives a real table; `SUGGEST: <what> — <short why>` on its own line, then the proposal body, then `END SUGGEST` renders a 💡 suggestion card — use it to propose a skill, knowledge entry, or environment change, and pair it with `OPTIONS:` (e.g. `OPTIONS: Save it | Skip`) so the user can approve; apply their choice with your own tools. Control markers, each on its own line: `REACT: <emoji>` reacts to the user's message (common emojis — off-set ones degrade to 👍); `PIN:` pins the reply; `URGENT:`/`SILENT:` override notification quieting; `PROGRESS:` edits your previous progress message instead of sending a new one; `POLL: question | a | b` sends a poll. `ALLOW_HOSTS: host1, host2` adds a button that adds those hostnames to the network allowlist of the automation that started this session — use it when a network request is blocked. Never ask the user to open a UI; they only see your messages.\n\nUser message: "
 - Else `send_message(session_id, text)`.
 - Ensure a `SessionWatcher` is running for that session (idempotent registry keyed by session_id).
@@ -325,9 +325,21 @@ Loop every `DEVIN_POLL_SECONDS` (default 3):
     (a `⚠ local sessions ignore cloud options: …` note lists whichever of
     repos/acu/tags/secrets/knowledge/snapshot/unlisted/idempotent/playbook
     are set when a session starts). Attachments aren't uploaded to cloud
-    storage — ACP has no file channel — so photos/documents are saved
-    under `DEVIN_LOCAL_CWD/attachments/` and the prompt hands the agent
-    the host path (`Attached file: <path> — saved on the bridge host`).
+    storage — ACP has no file channel — so inbound photos/documents are
+    saved under `DEVIN_LOCAL_CWD/attachments/` and the prompt hands the
+    agent the host path (`Attached file: <path> — saved on the bridge
+    host`). Outbound user-facing files use the explicit attachment
+    metadata shape with a host file URL: local sessions are created with
+    `LOCAL_SYSTEM_PREAMBLE` (the cloud preamble, except the rich-result
+    paragraph), which teaches the agent to write the file and emit
+    `ATTACHMENT:{"url":"file:///absolute/path"}` on its own line rather
+    than sending only a host path or `<ref_file>` citation. The local
+    backend accepts only `file://` URLs for absolute regular files on
+    the local host (empty/`localhost` authority, no query/fragment, at
+    most 50 MB), infers their content type from the filename, and the
+    watcher then uses the normal photo/document pipeline — HTML files
+    still become `/r/<token>` Open buttons. Missing, remote, or oversized
+    files are not sent.
     The whole backend is an admin privilege tier: setting
     `platform=local`, creating or messaging a local session (message
     turns, `/steer`, `/retry`, forwarded slash commands), and picking an

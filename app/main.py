@@ -31,7 +31,7 @@ from app.access import (
 )
 from app.admin import _sanitize_update_output, drain_tasks, register_admin_route
 from app.clients import _BOT_TOKEN_RE, _BOT_TOKEN_STUB, _scrub_bot_token
-from app.commands import SYSTEM_PREAMBLE, handle_command
+from app.commands import handle_command, preamble_for_platform
 from app.config import Settings, get_settings
 from app.crawlers import CRAWLER_NAMES, crawl_text
 from app.devin import MAX_ACU_LIMIT, DevinClient, Playbook, SessionState
@@ -1818,7 +1818,10 @@ class Bridge:
             title = self.store.get_setting(f"pending_title:{conv_key}")
             conversation = await self.create_session_for_message(
                 message,
-                SYSTEM_PREAMBLE + text,
+                preamble_for_platform(
+                    self.store.get_settings(conv_key).platform
+                )
+                + text,
                 title,
                 playbook_id=self.store.get_settings(conv_key).default_playbook,
                 last_user_text=text,

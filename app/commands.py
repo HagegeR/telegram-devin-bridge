@@ -61,6 +61,23 @@ SYSTEM_PREAMBLE = (
     "User message: "
 )
 
+LOCAL_SYSTEM_PREAMBLE = SYSTEM_PREAMBLE.replace(
+    "For rich or long results (tables, charts, reports), attach a "
+    "self-contained .html file; the bridge serves it and adds an Open button. ",
+    "For rich or long results (tables, charts, reports), write a "
+    "self-contained .html file on the host. Whenever a file is part of the "
+    "answer, put "
+    '`ATTACHMENT:{"url":"file:///absolute/path/report.html"}` '
+    "on its own line; the bridge sends the file, serving HTML with an Open "
+    "button. Never send only a host path, `<ref_file>` citation, or "
+    "workspace-relative path for a user-facing file; Telegram users cannot "
+    "open files on the bridge host. Keep attached files under 50 MB. ",
+)
+
+
+def preamble_for_platform(platform: str | None) -> str:
+    return LOCAL_SYSTEM_PREAMBLE if platform == "local" else SYSTEM_PREAMBLE
+
 _STATUS_LABELS = {
     "working": "⏳ working",
     "resumed": "⏳ resuming",
@@ -1143,7 +1160,7 @@ async def handle_command(
             # the next, user-visible turn
             conversation = await runtime.create_session_for_message(
                 message,
-                SYSTEM_PREAMBLE,
+                LOCAL_SYSTEM_PREAMBLE,
                 runtime.store.get_setting(f"pending_title:{conv_key}"),
                 last_user_text=forwarded,
                 start_watcher=False,
@@ -1422,9 +1439,15 @@ async def _playbook(
         return
     playbook = playbooks[index]
     prompt = pieces[1] if len(pieces) == 2 else "Run this playbook."
+    conv_key = Store.conv_key(
+        _int(_mapping(message.get("chat")).get("id")),
+        _thread_id(message),
+        is_forum=is_topic_chat(message),
+    )
+    preamble = preamble_for_platform(runtime.store.get_settings(conv_key).platform)
     await runtime.create_session_for_message(
         message,
-        SYSTEM_PREAMBLE + prompt,
+        preamble + prompt,
         playbook.title,
         playbook_id=playbook.playbook_id,
     )
