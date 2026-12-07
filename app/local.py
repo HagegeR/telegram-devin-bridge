@@ -20,7 +20,8 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import urlparse
+from urllib.request import url2pathname
 
 from app.clients import DevinMessage, SessionState
 
@@ -1771,7 +1772,9 @@ class LocalClient:
             or parsed.fragment
         ):
             return None
-        path = Path(unquote(parsed.path))
+        # url2pathname is platform-aware: Windows file URLs carry
+        # /C:/... in the URL path, which plain unquote leaves unusable
+        path = Path(url2pathname(parsed.path))
         if not path.is_absolute() or not path.is_file():
             return None
 
