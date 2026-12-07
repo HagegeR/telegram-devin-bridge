@@ -3779,8 +3779,7 @@ class Bridge:
                 )
             elif field == "mode":
                 if user_id not in self.settings.admin_user_ids and (
-                    value in APPROVAL_SKIPPING_MODES
-                    or self.store.get_settings(conv_key).platform == "local"
+                    value in APPROVAL_SKIPPING_MODES or self._steers_local(conv_key)
                 ):
                     # modes steer the host session — approval-skipping
                     # ones even on cloud chats (they set for later)
@@ -3803,10 +3802,7 @@ class Bridge:
                     except (KeyError, RuntimeError):
                         pass
             elif field == "model":
-                if (
-                    self.store.get_settings(conv_key).platform == "local"
-                    and user_id not in self.settings.admin_user_ids
-                ):
+                if self._steers_local(conv_key) and user_id not in self.settings.admin_user_ids:
                     await self.telegram.answer_callback_query(
                         callback_id,
                         "Admins only — models steer the local host session.",
@@ -3868,10 +3864,7 @@ class Bridge:
                     fallback_model=None if value == "default" else value,
                 )
             elif field == "think":
-                if (
-                    self.store.get_settings(conv_key).platform == "local"
-                    and user_id not in self.settings.admin_user_ids
-                ):
+                if self._steers_local(conv_key) and user_id not in self.settings.admin_user_ids:
                     await self.telegram.answer_callback_query(
                         callback_id,
                         "Admins only — thinking levels steer the local host session.",
