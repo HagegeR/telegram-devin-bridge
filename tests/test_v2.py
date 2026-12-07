@@ -154,6 +154,21 @@ def test_extract_attachments() -> None:
     body, urls = extract_attachments(after)
     assert urls == ["file:///tmp/x.txt"]
     assert 'ATTACHMENT:{"url":"file:///tmp/x.txt"}' not in body
+    # a shorter ``` opener inside a longer example fence is content, not
+    # the close — the marker after the real close must still extract
+    nested = (
+        "````markdown\n"
+        "```python\n"
+        "code\n"
+        "```\n"
+        "````\n"
+        'ATTACHMENT:{"url":"file:///tmp/y.txt"}'
+    )
+    body, urls = extract_attachments(nested)
+    assert urls == ["file:///tmp/y.txt"]
+    assert 'ATTACHMENT:{"url":"file:///tmp/y.txt"}' not in body
+    # and the inner example content is preserved verbatim
+    assert "```python" in body
 
 
 def test_chunk_preserves_fence_and_suffix() -> None:

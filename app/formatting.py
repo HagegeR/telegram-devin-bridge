@@ -319,26 +319,38 @@ def extract_attachments(text: str) -> tuple[str, list[str]]:
     urls: list[str] = []
     found = False
     remaining: list[str] = []
-    in_fence = False
+    fence_run = re.compile(r"^(`{3,})")
+    fence_len = 0
     in_section: str | None = None
     for line in text.splitlines():
         stripped = line.strip()
         # Marker-looking lines inside code fences or a DETAILS:/SUGGEST:
         # body are quoted content, not commands — same rule as
         # extract_controls, so a reply quoting a log can't trigger a
-        # host file send for local file:// attachments
-        if not in_fence and (
+        # host file send for local file:// attachments. The fence state
+        # tracks the opening run length: a shorter ``` line inside a
+        # ```` example is content, not the close (CommonMark closing
+        # fences may be longer than the opener, never shorter).
+        fence = fence_run.match(stripped)
+        if fence_len:
+            if fence and len(fence.group(1)) >= fence_len:
+                fence_len = 0
+            remaining.append(line)
+            continue
+        if in_section and (
             (in_section == "details" and _END_DETAILS.match(stripped))
             or (in_section == "suggest" and _END_SUGGEST.match(stripped))
         ):
             in_section = None
-        if in_fence or in_section:
-            if _FENCE.match(stripped):
-                in_fence = not in_fence
             remaining.append(line)
             continue
-        if _FENCE.match(stripped):
-            in_fence = True
+        if in_section:
+            if fence:
+                fence_len = len(fence.group(1))
+            remaining.append(line)
+            continue
+        if fence:
+            fence_len = len(fence.group(1))
             remaining.append(line)
             continue
         if stripped.startswith("DETAILS:"):
