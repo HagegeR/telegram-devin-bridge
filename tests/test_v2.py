@@ -13690,3 +13690,38 @@ async def test_show_more_preserves_url_buttons(tmp_path: Path) -> None:
     assert any("url" in btn for btn in flat)
     assert not any("callback_data" in btn for btn in flat)
     await runtime.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_card_in_option_label_only_gets_no_button(tmp_path: Path) -> None:
+    # a card mentioned only inside an OPTIONS label is a Telegram decision,
+    # not a web approval card
+    store = Store(":memory:")
+    store.save_conversation(
+        conv_key="222", chat_id=222, thread_id=None, session_id="s1",
+        session_url="https://devin.test/s1", title="title",
+    )
+    conversation = store.get_conversation("222")
+    assert conversation is not None
+    telegram = _FakeTelegram()
+    watcher = SessionWatcher(
+        conversation, store, _FakeDevin(), telegram, settings(tmp_path)  # type: ignore[arg-type]
+    )
+    state = SessionState("blocked", "title", None, [])
+    await watcher._deliver(
+        DevinMessage(
+            "devin_message", "e1",
+            "The design is waiting for your approval.\n"
+            "OPTIONS: Use the compact card | Keep the current layout",
+            None,
+        ),
+        state,
+    )
+    markup = cast(dict[str, object], telegram.sent[-1].get("reply_markup") or {})
+    rows = cast(list[list[dict[str, str]]], markup.get("inline_keyboard") or [])
+    flat = [btn for row in rows for btn in row]
+    assert not [
+        btn for btn in flat
+        if "approval" in btn.get("text", "").lower() and "url" in btn
+    ]
+    assert any("compact card" in btn.get("text", "") for btn in flat)

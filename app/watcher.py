@@ -775,7 +775,7 @@ class SessionWatcher:
         if (
             self.conversation.session_url
             and not is_local(self.conversation.session_id)
-            and _APPROVAL_RE.search(message.message)
+            and _APPROVAL_RE.search(body)
         ):
             link_buttons.append(_approval_button(self.conversation.session_url))
         for url, downloaded in zip(attachment_urls, downloads, strict=True):
@@ -1086,7 +1086,7 @@ class SessionWatcher:
                 body
                 and not options
                 and not attachment_urls
-                and not _APPROVAL_RE.search(message.message)
+                and not _APPROVAL_RE.search(body)
                 and "allow_hosts" not in controls
             ):
                 parts.append(body)
