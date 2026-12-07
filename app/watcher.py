@@ -71,6 +71,17 @@ FINISH_NOTICES = {
 }
 
 
+# Devin's own product phrasing when a change waits on a UI approval
+# card ("... is waiting for your approval on the card"). There is no
+# API surface for the card itself — the best the bridge can do is
+# deep-link the session where the card lives.
+_APPROVAL_RE = re.compile(r"waiting for (?:your )?approval", re.IGNORECASE)
+
+
+def _approval_button(session_url: str) -> dict[str, str]:
+    return {"text": "✅ Open approval in Devin ↗", "url": session_url}
+
+
 def _prepend_buttons(
     markup: dict[str, object] | None, buttons: list[dict[str, str]]
 ) -> dict[str, object] | None:
@@ -752,7 +763,13 @@ class SessionWatcher:
         downloads = await asyncio.gather(
             *(self.devin.download_attachment(url) for url in attachment_urls)
         )
-        report_buttons: list[dict[str, str]] = []
+        link_buttons: list[dict[str, str]] = []
+        if (
+            self.conversation.session_url
+            and not is_local(self.conversation.session_id)
+            and _APPROVAL_RE.search(message.message)
+        ):
+            link_buttons.append(_approval_button(self.conversation.session_url))
         for url, downloaded in zip(attachment_urls, downloads, strict=True):
             if downloaded is None:
                 if url in metadata_urls and url not in body:
@@ -769,7 +786,7 @@ class SessionWatcher:
                     content,
                     content_type,
                 )
-                report_buttons.append({
+                link_buttons.append({
                     "text": f"Open {filename}",
                     "url": f"{self.settings.public_base_url.rstrip('/')}/r/{token}",
                 })
@@ -854,7 +871,7 @@ class SessionWatcher:
                 f"\n\n🔗 PR #{number} · {title} · {status} · "
                 f"+{additions} −{deletions} · {base_name}←{head_name}"
             )
-        if not body.strip() and report_buttons:
+        if not body.strip() and link_buttons:
             body = "Report ready:"
         if not body.strip() and not options and "poll" not in controls:
             return
@@ -923,7 +940,7 @@ class SessionWatcher:
                 self.conversation.chat_id,
                 body[:500],
                 thread_id=self.conversation.thread_id,
-                reply_markup=_prepend_buttons(None, report_buttons),
+                reply_markup=_prepend_buttons(None, link_buttons),
                 disable_notification=notify_disabled,
                 reply_to_message_id=reply_to_message_id,
             )
@@ -955,7 +972,7 @@ class SessionWatcher:
                         }
                     ]]
                 }
-        markup = _prepend_buttons(markup, report_buttons)
+        markup = _prepend_buttons(markup, link_buttons)
         delivery_kwargs: dict[str, object] = {
             "thread_id": self.conversation.thread_id,
             "reply_markup": markup,
@@ -1276,11 +1293,23 @@ class SessionWatcher:
         label = _STATUS_DETAIL.get(detail or "")
         if label:
             text = f"{text} · {label}"
+        markup: dict[str, object] | None = None
+        if (
+            detail == "waiting_for_approval"
+            and self.conversation.session_url
+            and not is_local(self.conversation.session_id)
+        ):
+            markup = {
+                "inline_keyboard": [
+                    [_approval_button(self.conversation.session_url)]
+                ]
+            }
         try:
             await self.telegram.send_message(
                 self.conversation.chat_id,
                 text,
                 thread_id=self.conversation.thread_id,
+                reply_markup=markup,
                 disable_notification=self.silent,
             )
         except TelegramTargetGone:

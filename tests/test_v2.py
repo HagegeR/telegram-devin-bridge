@@ -1324,6 +1324,13 @@ async def test_watcher_settles_stale_status_and_renders_options() -> None:
     assert [row[0]["text"] for row in keyboard] == ["Yes", "No."]
     assert devin.calls == 4
     assert telegram.reactions == ["👍"]
+    # the finish notice for an approval-waiting session deep-links the card
+    notice_markup = cast(dict[str, object], telegram.sent[1]["reply_markup"])
+    notice_keyboard = cast(
+        list[list[dict[str, str]]], notice_markup["inline_keyboard"]
+    )
+    assert notice_keyboard[0][0]["text"] == "✅ Open approval in Devin ↗"
+    assert notice_keyboard[0][0]["url"] == "https://devin.test/s1"
 
 
 @pytest.mark.asyncio
@@ -10012,6 +10019,77 @@ async def test_watcher_finish_reaction_failure_is_not_reported_as_devin_error(
     ).run()
     texts = [item["text"] for item in telegram.sent]
     assert not any("Couldn't reach Devin" in text for text in texts)
+
+
+@pytest.mark.asyncio
+async def test_approval_waiting_reply_gets_open_button(tmp_path: Path) -> None:
+    store = Store(":memory:")
+    store.save_conversation(
+        conv_key="222", chat_id=222, thread_id=None, session_id="s1",
+        session_url="https://devin.test/s1", title="title",
+    )
+    conversation = store.get_conversation("222")
+    assert conversation is not None
+    telegram = _FakeTelegram()
+    watcher = SessionWatcher(
+        conversation, store, _FakeDevin(), telegram, settings(tmp_path)  # type: ignore[arg-type]
+    )
+    state = SessionState("blocked", "title", None, [])
+    await watcher._deliver(
+        DevinMessage(
+            "devin_message",
+            "e1",
+            "The automation update is waiting for your approval on the card; "
+            "nothing has changed yet.",
+            None,
+        ),
+        state,
+    )
+    markup = cast(dict[str, object], telegram.sent[-1]["reply_markup"])
+    keyboard = cast(list[list[dict[str, str]]], markup["inline_keyboard"])
+    assert keyboard[0][0]["text"] == "✅ Open approval in Devin ↗"
+    assert keyboard[0][0]["url"] == "https://devin.test/s1"
+
+    # a plain reply carries no approval button
+    sent_before = len(telegram.sent)
+    await watcher._deliver(
+        DevinMessage("devin_message", "e2", "All done here.", None),
+        state,
+    )
+    assert len(telegram.sent) > sent_before
+    markup = cast(dict[str, object], telegram.sent[-1].get("reply_markup") or {})
+    rows = cast(list[list[dict[str, str]]], markup.get("inline_keyboard") or [])
+    assert not [
+        row for row in rows if "approval" in row[0].get("text", "").lower()
+    ]
+
+    # local sessions have no web card to open — no button even with the phrase
+    local_store = Store(":memory:")
+    local_store.save_conversation(
+        conv_key="333", chat_id=333, thread_id=None, session_id="local:x",
+        session_url="", title="title",
+    )
+    local_conversation = local_store.get_conversation("333")
+    assert local_conversation is not None
+    local_telegram = _FakeTelegram()
+    local_watcher = SessionWatcher(
+        local_conversation, local_store, _FakeDevin(), local_telegram,  # type: ignore[arg-type]
+        settings(tmp_path),
+    )
+    await local_watcher._deliver(
+        DevinMessage(
+            "devin_message",
+            "e3",
+            "This is waiting for your approval on the card.",
+            None,
+        ),
+        state,
+    )
+    markup = cast(dict[str, object], local_telegram.sent[-1].get("reply_markup") or {})
+    rows = cast(list[list[dict[str, str]]], markup.get("inline_keyboard") or [])
+    assert not [
+        row for row in rows if "approval" in row[0].get("text", "").lower()
+    ]
 
 
 @pytest.mark.asyncio
