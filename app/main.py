@@ -2653,6 +2653,16 @@ class Bridge:
             return
         if conversation.last_user_message_id != message_id:
             return
+        if (
+            is_local(conversation.session_id)
+            and _int(_mapping(message.get("from")).get("id"))
+            not in self.settings.admin_user_ids
+        ):
+            # same gate as fresh messages: a rejected non-admin text still
+            # recorded its message id on the conversation, and Telegram
+            # lets its author edit it — without this check the edit turns
+            # into a prompt for a session that executes on the bridge host
+            return
         async with self._lock(conv_key):
             conversation = self.store.get_conversation(conv_key)
             if conversation is None:

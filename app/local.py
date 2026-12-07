@@ -16,11 +16,12 @@ import logging
 import mimetypes
 import os
 import re
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 from urllib.request import url2pathname
 
 from app.clients import DevinMessage, SessionState
@@ -1772,24 +1773,44 @@ class LocalClient:
             or parsed.fragment
         ):
             return None
-        # url2pathname is platform-aware: Windows file URLs carry
-        # /C:/... in the URL path, which plain unquote leaves unusable
-        path = Path(url2pathname(parsed.path))
-        if not path.is_absolute() or not path.is_file():
-            return None
-
-        def read_limited() -> bytes:
-            with path.open("rb") as handle:
-                return handle.read(_LOCAL_ATTACHMENT_MAX_BYTES + 1)
-
         try:
-            content = await asyncio.to_thread(read_limited)
-        except OSError:
+            if sys.platform == "win32":
+                # Windows file URLs carry /C:/... in the URL path — the
+                # stdlib decoder applies the drive rules, and raises on
+                # malformed ones
+                path = Path(url2pathname(parsed.path))
+            else:
+                # plain unquote on POSIX: url2pathname reparses its input
+                # as a file URL there, rejecting or mangling legitimate
+                # paths with exactly two leading slashes
+                path = Path(unquote(parsed.path))
+        except (OSError, ValueError):
             return None
-        if len(content) > _LOCAL_ATTACHMENT_MAX_BYTES:
+
+        def read_limited() -> bytes | None:
+            # everything that touches the filesystem lives behind the same
+            # handler: a directory the bridge user cannot search raises
+            # PermissionError even for the is_file probe, and an escaping
+            # error would wedge the watcher cursor on this reply
+            try:
+                if not path.is_absolute() or not path.is_file():
+                    return None
+                with path.open("rb") as handle:
+                    return handle.read(_LOCAL_ATTACHMENT_MAX_BYTES + 1)
+            except OSError:
+                return None
+
+        content = await asyncio.to_thread(read_limited)
+        if content is None or len(content) > _LOCAL_ATTACHMENT_MAX_BYTES:
             return None
+        guessed, encoding = mimetypes.guess_type(path.name)
+        # a compressed payload (report.html.gz) is not its base type —
+        # label it binary so it travels as a document instead of being
+        # served as a garbage HTML report
         content_type = (
-            mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+            "application/octet-stream"
+            if encoding is not None or guessed is None
+            else guessed
         )
         return content, content_type
 

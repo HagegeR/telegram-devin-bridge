@@ -133,6 +133,27 @@ def test_extract_attachments() -> None:
     )
     unchanged = "text without attachment lines\n"
     assert extract_attachments(unchanged) == (unchanged, [])
+    # marker-looking lines inside fences or DETAILS:/SUGGEST: bodies are
+    # quoted content, not commands — quoting a log must not attach files
+    fenced = '```\nATTACHMENT:{"url":"file:///etc/passwd"}\n```'
+    assert extract_attachments(fenced) == (fenced, [])
+    details = (
+        "DETAILS: quoted log\n"
+        'ATTACHMENT:{"url":"file:///etc/passwd"}\n'
+        "END DETAILS"
+    )
+    assert extract_attachments(details) == (details, [])
+    suggest = (
+        "SUGGEST: x — y\n"
+        'ATTACHMENT:{"url":"file:///etc/passwd"}\n'
+        "END SUGGEST"
+    )
+    assert extract_attachments(suggest) == (suggest, [])
+    # a real marker after the closed section still attaches
+    after = details + '\nATTACHMENT:{"url":"file:///tmp/x.txt"}'
+    body, urls = extract_attachments(after)
+    assert urls == ["file:///tmp/x.txt"]
+    assert 'ATTACHMENT:{"url":"file:///tmp/x.txt"}' not in body
 
 
 def test_chunk_preserves_fence_and_suffix() -> None:
@@ -1707,6 +1728,82 @@ async def test_recovery_watcher_collapses_backlog_into_digest(
     for i in range(1, 5):
         assert f"Reply {i}" in digests[0]
     assert not [t for t in texts if t.startswith("Reply ")]
+    assert store.get_conversation("222").last_event_id == "e4"
+
+
+@pytest.mark.asyncio
+async def test_recovery_digest_excludes_attachment_replies(
+    tmp_path: Path,
+) -> None:
+    url = "https://app.devin.ai/attachments/x/report.csv"
+
+    class BacklogDevin(_FakeDevin):
+        async def get_session(
+            self, _: str, since_event_id: str | None = None, fetch_messages: bool = True
+        ) -> SessionState:
+            return SessionState(
+                "blocked",
+                "title",
+                None,
+                [
+                    DevinMessage("devin_message", "e1", "Reply 1", None),
+                    DevinMessage(
+                        "devin_message",
+                        "e2",
+                        'Here is the CSV\nATTACHMENT:{"url":"' + url + '"}',
+                        None,
+                    ),
+                    DevinMessage("devin_message", "e3", "Reply 3", None),
+                    DevinMessage("devin_message", "e4", "Reply 4", None),
+                ],
+            )
+
+    now = 0.0
+
+    def clock() -> float:
+        return now
+
+    async def sleep(seconds: float) -> None:
+        nonlocal now
+        now += max(seconds, 1.0)
+
+    store = Store(":memory:")
+    store.save_conversation(
+        conv_key="222",
+        chat_id=222,
+        thread_id=None,
+        session_id="s1",
+        session_url="https://devin.test/s1",
+        title="title",
+    )
+    conversation = store.get_conversation("222")
+    assert conversation is not None
+    telegram = _FakeTelegram()
+    await SessionWatcher(
+        conversation,
+        store,
+        BacklogDevin(),  # type: ignore[arg-type]
+        telegram,  # type: ignore[arg-type]
+        settings(
+            tmp_path,
+            devin_poll_seconds=1,
+            devin_watch_timeout_seconds=20,
+            devin_settle_seconds=30,
+        ),
+        clock=clock,
+        sleep=sleep,
+        resume_from=now,
+    ).run()
+    texts = [str(item["text"]) for item in telegram.sent]
+    digests = [t for t in texts if "While the bridge was restarting" in t]
+    assert len(digests) == 1
+    assert "3 replies" in digests[0]
+    assert "Reply 1" in digests[0]
+    # the prose+file reply is not folded into the digest — the digest is
+    # plain text and covering it would silently drop the attachment
+    assert "Here is the CSV" not in digests[0]
+    delivered = [t for t in texts if "While the bridge was restarting" not in t]
+    assert any("Here is the CSV" in t for t in delivered)
     assert store.get_conversation("222").last_event_id == "e4"
 
 
@@ -6418,6 +6515,53 @@ async def test_edited_message_correction_and_noop(tmp_path: Path) -> None:
     assert devin.sent == [("s1", "Correction to my previous message: new")]
     await runtime.handle_edited_message({**edited, "text": "new"})
     assert devin.sent == [("s1", "Correction to my previous message: new")]
+
+
+@pytest.mark.asyncio
+async def test_non_admin_edit_cannot_drive_local_session(tmp_path: Path) -> None:
+    store = Store(":memory:")
+    store.save_conversation(
+        conv_key="222",
+        chat_id=222,
+        thread_id=None,
+        session_id="local:x",
+        session_url="",
+        title="title",
+        last_user_text="old",
+        last_user_message_id=12,
+    )
+    runtime = Bridge(
+        settings(
+            tmp_path,
+            telegram_admin_user_ids="900",
+            telegram_allowed_users="111,900",
+        ),
+        store,
+        _FakeDevin(),
+        _FakeTelegram(),
+    )  # type: ignore[arg-type]
+    sent: list[tuple[str, str]] = []
+
+    async def fake_send(session_id: str, text: str, **_kw: object) -> None:
+        sent.append((session_id, text))
+
+    runtime.local.send_message = fake_send  # type: ignore[method-assign]
+
+    async def no_watcher(*_a: object, **_kw: object) -> None:
+        pass
+
+    runtime.start_watcher = no_watcher  # type: ignore[method-assign]
+    # a non-admin's fresh message to this chat is rejected by the local
+    # admin gate but still records its id — the edit of that same message
+    # must not become a prompt for the host session either
+    await runtime.handle_edited_message({**message("new"), "message_id": 12})
+    assert not sent
+    # the same edit from an admin still goes through
+    await runtime.handle_edited_message(
+        {**message("new", user_id=900), "message_id": 12}
+    )
+    assert sent == [("local:x", "Correction to my previous message: new")]
+    await runtime.shutdown()
 
 
 @pytest.mark.asyncio

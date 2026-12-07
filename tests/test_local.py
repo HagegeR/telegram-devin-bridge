@@ -1,4 +1,5 @@
 import asyncio
+import gzip
 import io
 import json
 import os
@@ -2306,3 +2307,52 @@ async def test_download_attachment_reads_file_urls(
 
     monkeypatch.setattr("app.local._LOCAL_ATTACHMENT_MAX_BYTES", 3)
     assert await client.download_attachment(artifact.as_uri()) is None
+
+
+@pytest.mark.asyncio
+async def test_download_attachment_survives_filesystem_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = LocalClient(cwd=str(tmp_path / "cwd"))
+    artifact = tmp_path / "report.html"
+    artifact.write_bytes(b"x")
+
+    def raise_permission(_self: object) -> bool:
+        raise PermissionError("search denied")
+
+    # a directory the bridge user cannot search raises even for the
+    # is_file probe — the error must not escape into the watcher
+    monkeypatch.setattr(Path, "is_file", raise_permission)
+    assert await client.download_attachment(artifact.as_uri()) is None
+
+
+@pytest.mark.asyncio
+async def test_download_attachment_compressed_html_is_binary(
+    tmp_path: Path,
+) -> None:
+    client = LocalClient(cwd=str(tmp_path / "cwd"))
+    artifact = tmp_path / "report.html.gz"
+    payload = gzip.compress(b"<h1>x</h1>")
+    artifact.write_bytes(payload)
+
+    # text/html here would serve compressed bytes as a garbage report
+    assert await client.download_attachment(artifact.as_uri()) == (
+        payload,
+        "application/octet-stream",
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX path semantics")
+async def test_download_attachment_posix_double_slash_round_trip(
+    tmp_path: Path,
+) -> None:
+    client = LocalClient(cwd=str(tmp_path / "cwd"))
+    artifact = tmp_path / "report.txt"
+    artifact.write_bytes(b"x")
+
+    # Path('//tmp/x').as_uri() keeps exactly two leading slashes — the
+    # decode must not reparse the first directory as a URL host
+    uri = "file:///" + str(artifact)
+    assert uri.startswith("file:////")
+    assert await client.download_attachment(uri) == (b"x", "text/plain")

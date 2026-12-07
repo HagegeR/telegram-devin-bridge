@@ -317,11 +317,39 @@ def extract_options(text: str) -> tuple[str, list[str], bool]:
 def extract_attachments(text: str) -> tuple[str, list[str]]:
     pattern = re.compile(r"ATTACHMENT:(\{.*\})")
     urls: list[str] = []
-    lines = text.splitlines()
     found = False
     remaining: list[str] = []
-    for line in lines:
-        match = pattern.fullmatch(line.strip())
+    in_fence = False
+    in_section: str | None = None
+    for line in text.splitlines():
+        stripped = line.strip()
+        # Marker-looking lines inside code fences or a DETAILS:/SUGGEST:
+        # body are quoted content, not commands — same rule as
+        # extract_controls, so a reply quoting a log can't trigger a
+        # host file send for local file:// attachments
+        if not in_fence and (
+            (in_section == "details" and _END_DETAILS.match(stripped))
+            or (in_section == "suggest" and _END_SUGGEST.match(stripped))
+        ):
+            in_section = None
+        if in_fence or in_section:
+            if _FENCE.match(stripped):
+                in_fence = not in_fence
+            remaining.append(line)
+            continue
+        if _FENCE.match(stripped):
+            in_fence = True
+            remaining.append(line)
+            continue
+        if stripped.startswith("DETAILS:"):
+            in_section = "details"
+            remaining.append(line)
+            continue
+        if stripped.startswith("SUGGEST:"):
+            in_section = "suggest"
+            remaining.append(line)
+            continue
+        match = pattern.fullmatch(stripped)
         if match is None:
             remaining.append(line)
             continue
