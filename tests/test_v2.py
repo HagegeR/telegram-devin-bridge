@@ -12299,6 +12299,53 @@ async def test_approval_skipping_modes_are_admin_only(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("data", "setting"),
+    [
+        ("cfg:mode:fast", "devin_mode"),
+        ("cfg:model:m1", "local_model"),
+        ("cfg:think:high", "thought_level"),
+    ],
+)
+async def test_local_config_callbacks_stay_admin_gated_after_platform_flip(
+    tmp_path: Path, data: str, setting: str
+) -> None:
+    # the platform can flip back to cloud while a local session is still live;
+    # buttons that write straight into that session keep the host-access gate
+    store = Store(":memory:")
+    store.save_conversation(
+        conv_key="222",
+        chat_id=222,
+        thread_id=None,
+        session_id="local:s1",
+        session_url="local",
+        title="t",
+    )
+    telegram = _FakeTelegram()
+    runtime = Bridge(
+        settings(
+            tmp_path,
+            telegram_admin_user_ids="900",
+            telegram_allowed_users="111,900",
+        ),
+        store,
+        _FakeDevin(),
+        telegram,
+    )  # type: ignore[arg-type]
+
+    await runtime.handle_callback({
+        "id": "cfg-live-local",
+        "from": {"id": 111, "is_bot": False},
+        "message": {"message_id": 44, "chat": {"id": 222, "type": "private"}},
+        "data": data,
+    })
+
+    assert getattr(store.get_settings("222"), setting) is None
+    assert "Admins only" in telegram.answers[-1]
+    await runtime.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_local_session_denied_for_non_admin(tmp_path: Path) -> None:
     # even when an admin set platform=local, only admins may create or
     # drive a host session — otherwise any chat member gets host access

@@ -10,6 +10,12 @@ and deployment update channels.
 
 ### Fixed
 
+- **Live local sessions keep their admin gate after a platform flip**:
+  `cfg:mode`/`cfg:model`/`cfg:think` buttons now check the running
+  session's backend, not only the chat's forward-looking `platform`
+  setting, so a non-admin cannot reconfigure a local host session after
+  the chat flips back to cloud.
+
 - **Mid-turn messages no longer steer into a replayed turn**: a message
   arriving after a local session's process crashed, the bridge
   restarted, or while a startup replay was still loading read as
