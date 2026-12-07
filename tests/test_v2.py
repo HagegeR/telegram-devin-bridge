@@ -13534,6 +13534,37 @@ async def test_allow_hosts_callback_grants_and_tells_session(tmp_path: Path) -> 
 
 
 @pytest.mark.asyncio
+async def test_wrapped_approval_phrase_still_links(tmp_path: Path) -> None:
+    # a soft line wrap inside the paragraph must not hide the card reference
+    store = Store(":memory:")
+    store.save_conversation(
+        conv_key="222", chat_id=222, thread_id=None, session_id="s1",
+        session_url="https://devin.test/s1", title="title",
+    )
+    conversation = store.get_conversation("222")
+    assert conversation is not None
+    telegram = _FakeTelegram()
+    watcher = SessionWatcher(
+        conversation, store, _FakeDevin(), telegram, settings(tmp_path)  # type: ignore[arg-type]
+    )
+    state = SessionState("blocked", "title", None, [])
+    await watcher._deliver(
+        DevinMessage(
+            "devin_message", "e1",
+            "The automation update is waiting for your approval\non the card.",
+            None,
+        ),
+        state,
+    )
+    markup = cast(dict[str, object], telegram.sent[-1].get("reply_markup") or {})
+    rows = cast(list[list[dict[str, str]]], markup.get("inline_keyboard") or [])
+    assert any(
+        "approval" in btn.get("text", "").lower() and "url" in btn
+        for row in rows for btn in row
+    )
+
+
+@pytest.mark.asyncio
 async def test_conversational_approval_without_card_gets_no_button(
     tmp_path: Path,
 ) -> None:

@@ -75,9 +75,13 @@ FINISH_NOTICES = {
 # card ("... is waiting for your approval on the card"). There is no
 # API surface for the card itself — the best the bridge can do is
 # deep-link the session where the card lives.
+# the gap tolerates soft line wraps within a paragraph but stops at
+# blank lines, so an unrelated card mention in the next paragraph
+# does not count
+_APPROVAL_GAP = r"(?:(?!\n\s*\n)[\s\S]){0,80}"
 _APPROVAL_RE = re.compile(
-    r"waiting for (?:your )?approval[^\n]{0,60}\bcard\b"
-    r"|\bcard\b[^\n]{0,60}waiting for (?:your )?approval",
+    r"waiting for (?:your )?approval" + _APPROVAL_GAP + r"\bcard\b"
+    r"|\bcard\b" + _APPROVAL_GAP + r"waiting for (?:your )?approval",
     re.IGNORECASE,
 )
 
