@@ -28,13 +28,24 @@ from app.local import (
 
 FAKE_ACP = textwrap.dedent(
     """
-    import json, os, sys, threading, time
+    import json, os, queue, sys, threading, time
     sid = "fake-sid"
     out_lock = threading.Lock()
     def emit(obj):
         with out_lock:
             print(json.dumps(obj), flush=True)
-    for line in sys.stdin:
+    # one reader thread owns stdin and feeds a queue — select() on a pipe
+    # is POSIX-only, but threads+queues work everywhere
+    stdin_lines = queue.Queue()
+    def _stdin_reader():
+        for line in sys.stdin:
+            stdin_lines.put(line)
+        stdin_lines.put(None)
+    threading.Thread(target=_stdin_reader, daemon=True).start()
+    while True:
+        line = stdin_lines.get()
+        if line is None:
+            break
         try:
             m = json.loads(line)
         except ValueError:
@@ -197,16 +208,15 @@ FAKE_ACP = textwrap.dedent(
             if os.environ.get("FAKE_QUIET"):
                 # silent prompt whose control channel stays alive — the
                 # wedge probe gets answered, so the turn must not be killed
-                import select
                 deadline = time.time() + float(os.environ["FAKE_QUIET"])
-                while time.time() < deadline:
-                    r, _, _ = select.select(
-                        [sys.stdin], [], [],
-                        max(0, deadline - time.time()),
-                    )
-                    if not r:
+                while True:
+                    remaining = deadline - time.time()
+                    if remaining <= 0:
                         break
-                    qline = sys.stdin.readline()
+                    try:
+                        qline = stdin_lines.get(timeout=remaining)
+                    except queue.Empty:
+                        break
                     if not qline:
                         break
                     try:
@@ -275,7 +285,10 @@ FAKE_ACP = textwrap.dedent(
                                           "kind": "reject_once"},
                                      ]}}), flush=True)
                 opt = "?"
-                for pline in sys.stdin:      # the turn waits for the decision
+                while True:                  # the turn waits for the decision
+                    pline = stdin_lines.get()
+                    if pline is None:
+                        break
                     try:
                         pm = json.loads(pline)
                     except ValueError:
@@ -1673,9 +1686,6 @@ async def test_dead_process_resumes_instead_of_staying_gone(
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(
-    os.name == "nt", reason="select on stdin is POSIX-only in the fake"
-)
 async def test_quiet_but_answerable_turn_is_not_killed(
     shell_client: LocalClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
