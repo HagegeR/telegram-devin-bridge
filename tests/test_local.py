@@ -1,4 +1,5 @@
 import asyncio
+import gzip
 import io
 import json
 import os
@@ -2287,3 +2288,71 @@ async def test_suppressed_first_turn_is_hidden(
     assert not any("the preamble" in m.message for m in state.messages)
     await shell_client.send_message(session_id, "/goal tick forever")
     await _wait_for(shell_client, session_id, "tick 0")
+
+@pytest.mark.asyncio
+async def test_download_attachment_reads_file_urls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = LocalClient(cwd=str(tmp_path / "cwd"))
+    artifact = tmp_path / "report file.html"
+    artifact.write_bytes(b"<h1>local</h1>")
+
+    assert await client.download_attachment(artifact.as_uri()) == (
+        b"<h1>local</h1>",
+        "text/html",
+    )
+    assert await client.download_attachment("https://app.devin.ai/attachments/1/x") is None
+    assert await client.download_attachment("file:///definitely/missing") is None
+    assert await client.download_attachment("file://remote-host/etc/passwd") is None
+
+    monkeypatch.setattr("app.local._LOCAL_ATTACHMENT_MAX_BYTES", 3)
+    assert await client.download_attachment(artifact.as_uri()) is None
+
+
+@pytest.mark.asyncio
+async def test_download_attachment_survives_filesystem_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = LocalClient(cwd=str(tmp_path / "cwd"))
+    artifact = tmp_path / "report.html"
+    artifact.write_bytes(b"x")
+
+    def raise_permission(_self: object) -> bool:
+        raise PermissionError("search denied")
+
+    # a directory the bridge user cannot search raises even for the
+    # is_file probe — the error must not escape into the watcher
+    monkeypatch.setattr(Path, "is_file", raise_permission)
+    assert await client.download_attachment(artifact.as_uri()) is None
+
+
+@pytest.mark.asyncio
+async def test_download_attachment_compressed_html_is_binary(
+    tmp_path: Path,
+) -> None:
+    client = LocalClient(cwd=str(tmp_path / "cwd"))
+    artifact = tmp_path / "report.html.gz"
+    payload = gzip.compress(b"<h1>x</h1>")
+    artifact.write_bytes(payload)
+
+    # text/html here would serve compressed bytes as a garbage report
+    assert await client.download_attachment(artifact.as_uri()) == (
+        payload,
+        "application/octet-stream",
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX path semantics")
+async def test_download_attachment_posix_double_slash_round_trip(
+    tmp_path: Path,
+) -> None:
+    client = LocalClient(cwd=str(tmp_path / "cwd"))
+    artifact = tmp_path / "report.txt"
+    artifact.write_bytes(b"x")
+
+    # Path('//tmp/x').as_uri() keeps exactly two leading slashes — the
+    # decode must not reparse the first directory as a URL host
+    uri = "file:///" + str(artifact)
+    assert uri.startswith("file:////")
+    assert await client.download_attachment(uri) == (b"x", "text/plain")

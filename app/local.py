@@ -2,8 +2,9 @@
 
 Prototype scope: one long-lived `devin acp` subprocess per session on the
 host where the bridge runs. Sessions are in-memory (a bridge restart kills
-them), there is no cloud URL, attachments are saved on the host and
-handed to the agent by path, and settings like repos/acu don't apply —
+them), there is no cloud URL, inbound attachments are saved on the host and
+handed to the agent by path, outbound files come back through explicit
+`file://` attachment markers, and settings like repos/acu don't apply —
 the CLI's own mode/model config does.
 """
 
@@ -12,12 +13,16 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import mimetypes
 import os
 import re
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import unquote, urlparse
+from urllib.request import url2pathname
 
 from app.clients import DevinMessage, SessionState
 
@@ -168,6 +173,11 @@ class _AcpSession:
     @property
     def running(self) -> bool:
         return self.turns > 0 or self.cli_working
+
+
+# Telegram sendDocument caps bot uploads at 50 MB — reads stop at cap+1
+# so an oversized host file never lands whole in memory first
+_LOCAL_ATTACHMENT_MAX_BYTES = 50 * 1024 * 1024
 
 
 # detached sessions stay addressable for /resume, but bound them: each
@@ -1754,8 +1764,55 @@ class LocalClient:
     async def upload_attachment(self, *_: object, **__: object) -> str:
         raise RuntimeError("attachments are not supported on local sessions")
 
-    async def download_attachment(self, url: str) -> tuple[bytes, str]:
-        return b"", "file"
+    async def download_attachment(self, url: str) -> tuple[bytes, str] | None:
+        parsed = urlparse(url)
+        if (
+            parsed.scheme != "file"
+            or parsed.netloc.lower() not in {"", "localhost"}
+            or parsed.query
+            or parsed.fragment
+        ):
+            return None
+        try:
+            if sys.platform == "win32":
+                # Windows file URLs carry /C:/... in the URL path — the
+                # stdlib decoder applies the drive rules, and raises on
+                # malformed ones
+                path = Path(url2pathname(parsed.path))
+            else:
+                # plain unquote on POSIX: url2pathname reparses its input
+                # as a file URL there, rejecting or mangling legitimate
+                # paths with exactly two leading slashes
+                path = Path(unquote(parsed.path))
+        except (OSError, ValueError):
+            return None
+
+        def read_limited() -> bytes | None:
+            # everything that touches the filesystem lives behind the same
+            # handler: a directory the bridge user cannot search raises
+            # PermissionError even for the is_file probe, and an escaping
+            # error would wedge the watcher cursor on this reply
+            try:
+                if not path.is_absolute() or not path.is_file():
+                    return None
+                with path.open("rb") as handle:
+                    return handle.read(_LOCAL_ATTACHMENT_MAX_BYTES + 1)
+            except OSError:
+                return None
+
+        content = await asyncio.to_thread(read_limited)
+        if content is None or len(content) > _LOCAL_ATTACHMENT_MAX_BYTES:
+            return None
+        guessed, encoding = mimetypes.guess_type(path.name)
+        # a compressed payload (report.html.gz) is not its base type —
+        # label it binary so it travels as a document instead of being
+        # served as a garbage HTML report
+        content_type = (
+            "application/octet-stream"
+            if encoding is not None or guessed is None
+            else guessed
+        )
+        return content, content_type
 
     async def fetch_github_pr(
         self, url: str, token: str | None = None

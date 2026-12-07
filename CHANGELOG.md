@@ -16,6 +16,24 @@ and deployment update channels.
   setting, so a non-admin cannot reconfigure a local host session after
   the chat flips back to cloud.
 
+- **Edits can no longer bypass the local admin gate**: a non-admin's
+  rejected message still recorded its id on the conversation, and
+  Telegram lets authors edit their own messages — the edit-correction
+  path then forwarded the edited text to the host session with no
+  admin check. Edits now enforce the same gate as fresh messages.
+
+- **Restart digests no longer swallow attachments**: a backlogged
+  reply carrying both prose and an attachment was folded into the
+  restart digest as plain text — the file was dropped while the
+  cursor advanced past it. Replies with attachments now stay out of
+  the digest (like replies with options) and get normal delivery.
+
+- **Quoted attachment markers no longer fire**: an `ATTACHMENT:` line
+  inside a code fence or a `DETAILS:`/`SUGGEST:` body is quoted
+  content, not a command — matching the other reply markers — so an
+  agent quoting a log or document can't attach a file it never meant
+  to send. Applies to cloud and local attachments alike.
+
 - **Mid-turn messages no longer steer into a replayed turn**: a message
   arriving after a local session's process crashed, the bridge
   restarted, or while a startup replay was still loading read as
@@ -32,6 +50,16 @@ and deployment update channels.
   into a host-privileged session under an admin's name.
 
 ### Added
+
+- **Local sessions can send host files**: the local preamble now teaches
+  agents to emit `ATTACHMENT:{"url":"file:///absolute/path"}` for
+  user-facing files instead of only naming a path Telegram cannot open.
+  The bridge reads explicit local file URLs (regular files up to 50 MB)
+  and reuses the existing photo/document delivery path; HTML files get
+  the usual Open button. Unreadable or malformed file URLs are skipped
+  without blocking the rest of the reply, and compressed payloads
+  travel as binary documents instead of garbled HTML reports. Cloud
+  attachment handling is unchanged.
 
 - **Rate-limit recovery policy for local sessions**: when a
   `session/prompt` call fails with `-32010` (free model rate limit), a

@@ -317,11 +317,55 @@ def extract_options(text: str) -> tuple[str, list[str], bool]:
 def extract_attachments(text: str) -> tuple[str, list[str]]:
     pattern = re.compile(r"ATTACHMENT:(\{.*\})")
     urls: list[str] = []
-    lines = text.splitlines()
     found = False
     remaining: list[str] = []
-    for line in lines:
-        match = pattern.fullmatch(line.strip())
+    fence_run = re.compile(r"^(`{3,})")
+    fence_close = re.compile(r"(`{3,})\s*")
+    fence_len = 0
+    in_section: str | None = None
+    for line in text.splitlines():
+        stripped = line.strip()
+        # Marker-looking lines inside code fences or a DETAILS:/SUGGEST:
+        # body are quoted content, not commands — same rule as
+        # extract_controls, so a reply quoting a log can't trigger a
+        # host file send for local file:// attachments. The fence state
+        # tracks the opening run length: a shorter ``` line inside a
+        # ```` example is content, not the close (CommonMark closing
+        # fences may be longer than the opener, never shorter).
+        fence = fence_run.match(stripped)
+        if fence_len:
+            # a closing fence is backticks only — a tagged line like
+            # ```json inside the example is content, not the close
+            close = fence_close.fullmatch(stripped)
+            if close and len(close.group(1)) >= fence_len:
+                fence_len = 0
+            remaining.append(line)
+            continue
+        if in_section and (
+            (in_section == "details" and _END_DETAILS.match(stripped))
+            or (in_section == "suggest" and _END_SUGGEST.match(stripped))
+        ):
+            in_section = None
+            remaining.append(line)
+            continue
+        if in_section:
+            if fence:
+                fence_len = len(fence.group(1))
+            remaining.append(line)
+            continue
+        if fence:
+            fence_len = len(fence.group(1))
+            remaining.append(line)
+            continue
+        if stripped.startswith("DETAILS:"):
+            in_section = "details"
+            remaining.append(line)
+            continue
+        if stripped.startswith("SUGGEST:"):
+            in_section = "suggest"
+            remaining.append(line)
+            continue
+        match = pattern.fullmatch(stripped)
         if match is None:
             remaining.append(line)
             continue

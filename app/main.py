@@ -31,7 +31,7 @@ from app.access import (
 )
 from app.admin import _sanitize_update_output, drain_tasks, register_admin_route
 from app.clients import _BOT_TOKEN_RE, _BOT_TOKEN_STUB, _scrub_bot_token
-from app.commands import SYSTEM_PREAMBLE, handle_command
+from app.commands import handle_command, preamble_for_platform
 from app.config import Settings, get_settings
 from app.crawlers import CRAWLER_NAMES, crawl_text
 from app.devin import MAX_ACU_LIMIT, DevinClient, Playbook, SessionState
@@ -1818,7 +1818,10 @@ class Bridge:
             title = self.store.get_setting(f"pending_title:{conv_key}")
             conversation = await self.create_session_for_message(
                 message,
-                SYSTEM_PREAMBLE + text,
+                preamble_for_platform(
+                    self.store.get_settings(conv_key).platform
+                )
+                + text,
                 title,
                 playbook_id=self.store.get_settings(conv_key).default_playbook,
                 last_user_text=text,
@@ -2649,6 +2652,16 @@ class Bridge:
         if conversation is None:
             return
         if conversation.last_user_message_id != message_id:
+            return
+        if (
+            is_local(conversation.session_id)
+            and _int(_mapping(message.get("from")).get("id"))
+            not in self.settings.admin_user_ids
+        ):
+            # same gate as fresh messages: a rejected non-admin text still
+            # recorded its message id on the conversation, and Telegram
+            # lets its author edit it — without this check the edit turns
+            # into a prompt for a session that executes on the bridge host
             return
         async with self._lock(conv_key):
             conversation = self.store.get_conversation(conv_key)

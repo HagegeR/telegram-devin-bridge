@@ -1046,16 +1046,23 @@ class SessionWatcher:
         covered: set[int] = set()
         urgent = False
         for index, message in enumerate(messages):
-            body, options, _multi = extract_options(
-                extract_attachments(message.message)[0]
-            )
+            stripped, attachment_urls = extract_attachments(message.message)
+            body, options, _multi = extract_options(stripped)
             body, controls = extract_controls(body)
             urgent = urgent or "urgent" in controls
             body = body.strip()
             # a reply with options needs its keyboard — covering it in
             # the digest would drop the buttons, so it stays for normal
-            # delivery and isn't counted in the digest text either
-            if body and not options and "allow_hosts" not in controls:
+            # delivery and isn't counted in the digest text either.
+            # Attachments get the same treatment: the digest is plain
+            # text, so covering a prose+file reply would drop the file
+            # while the cursor advance marks it delivered.
+            if (
+                body
+                and not options
+                and not attachment_urls
+                and "allow_hosts" not in controls
+            ):
                 parts.append(body)
                 covered.add(index)
         if not parts:
