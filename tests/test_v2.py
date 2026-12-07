@@ -13531,3 +13531,131 @@ async def test_allow_hosts_callback_grants_and_tells_session(tmp_path: Path) -> 
     )
     assert "Allowed en.wikipedia.org" in str(telegram.markup_edits[-1])
     await runtime.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_conversational_approval_without_card_gets_no_button(
+    tmp_path: Path,
+) -> None:
+    # "waiting for your approval" alone is a conversational ask — the
+    # deep-link only makes sense when a web card is referenced
+    store = Store(":memory:")
+    store.save_conversation(
+        conv_key="222", chat_id=222, thread_id=None, session_id="s1",
+        session_url="https://devin.test/s1", title="title",
+    )
+    conversation = store.get_conversation("222")
+    assert conversation is not None
+    telegram = _FakeTelegram()
+    watcher = SessionWatcher(
+        conversation, store, _FakeDevin(), telegram, settings(tmp_path)  # type: ignore[arg-type]
+    )
+    state = SessionState("blocked", "title", None, [])
+    await watcher._deliver(
+        DevinMessage(
+            "devin_message", "e1",
+            "The window changes are waiting for your approval.", None,
+        ),
+        state,
+    )
+    markup = cast(dict[str, object], telegram.sent[-1].get("reply_markup") or {})
+    rows = cast(list[list[dict[str, str]]], markup.get("inline_keyboard") or [])
+    assert not [
+        row for row in rows if "approval" in row[0].get("text", "").lower()
+    ]
+
+
+@pytest.mark.asyncio
+async def test_recovery_digest_excludes_approval_replies(tmp_path: Path) -> None:
+    class BacklogDevin(_FakeDevin):
+        async def get_session(
+            self, _: str, since_event_id: str | None = None, fetch_messages: bool = True
+        ) -> SessionState:
+            return SessionState(
+                "blocked",
+                "title",
+                None,
+                [
+                    DevinMessage("devin_message", "e1", "Reply 1", None),
+                    DevinMessage(
+                        "devin_message", "e2",
+                        "The automation update is waiting for your approval "
+                        "on the card.", None,
+                    ),
+                    DevinMessage("devin_message", "e3", "Reply 3", None),
+                    DevinMessage("devin_message", "e4", "Reply 4", None),
+                ],
+            )
+
+    now = 0.0
+
+    def clock() -> float:
+        return now
+
+    async def sleep(seconds: float) -> None:
+        nonlocal now
+        now += max(seconds, 1.0)
+
+    store = Store(":memory:")
+    store.save_conversation(
+        conv_key="222", chat_id=222, thread_id=None, session_id="s1",
+        session_url="https://devin.test/s1", title="title",
+    )
+    conversation = store.get_conversation("222")
+    assert conversation is not None
+    telegram = _FakeTelegram()
+    await SessionWatcher(
+        conversation,
+        store,
+        BacklogDevin(),  # type: ignore[arg-type]
+        telegram,  # type: ignore[arg-type]
+        settings(
+            tmp_path,
+            devin_poll_seconds=1,
+            devin_watch_timeout_seconds=20,
+            devin_settle_seconds=30,
+        ),
+        clock=clock,
+        sleep=sleep,
+    ).run()
+    # the approval reply must get normal delivery with its deep-link button,
+    # not a plain-text digest slot
+    approval_messages = [
+        s for s in telegram.sent
+        if "waiting for your approval" in str(s.get("text", ""))
+    ]
+    assert approval_messages
+    markup = cast(dict[str, object], approval_messages[0].get("reply_markup") or {})
+    rows = cast(list[list[dict[str, str]]], markup.get("inline_keyboard") or [])
+    assert any(
+        "approval" in btn.get("text", "").lower() and "url" in btn
+        for row in rows for btn in row
+    )
+
+
+@pytest.mark.asyncio
+async def test_show_more_preserves_url_buttons(tmp_path: Path) -> None:
+    store = Store(":memory:")
+    store.add_long_text("token", "222", 222, "remaining text")
+    telegram = _FakeTelegram()
+    runtime = Bridge(settings(tmp_path), store, _FakeDevin(), telegram)  # type: ignore[arg-type]
+    callback_message = {
+        "message_id": 4,
+        "chat": {"id": 222, "type": "private"},
+        "reply_markup": {
+            "inline_keyboard": [
+                [{"text": "✅ Open approval in Devin ↗", "url": "https://devin.test/s1"}],
+                [{"text": "Show more ▾", "callback_data": "more:token"}],
+            ]
+        },
+    }
+    await runtime._handle_long_text_callback("cb", callback_message, "222", "token")
+    assert telegram.markup_edits
+    rows = cast(
+        list[list[dict[str, str]]],
+        telegram.markup_edits[-1].get("inline_keyboard") or [],
+    )
+    flat = [btn for row in rows for btn in row]
+    assert any("url" in btn for btn in flat)
+    assert not any("callback_data" in btn for btn in flat)
+    await runtime.shutdown()

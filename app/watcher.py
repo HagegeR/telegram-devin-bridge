@@ -75,7 +75,11 @@ FINISH_NOTICES = {
 # card ("... is waiting for your approval on the card"). There is no
 # API surface for the card itself — the best the bridge can do is
 # deep-link the session where the card lives.
-_APPROVAL_RE = re.compile(r"waiting for (?:your )?approval", re.IGNORECASE)
+_APPROVAL_RE = re.compile(
+    r"waiting for (?:your )?approval[^\n]{0,60}\bcard\b"
+    r"|\bcard\b[^\n]{0,60}waiting for (?:your )?approval",
+    re.IGNORECASE,
+)
 
 
 def _approval_button(session_url: str) -> dict[str, str]:
@@ -1078,6 +1082,7 @@ class SessionWatcher:
                 body
                 and not options
                 and not attachment_urls
+                and not _APPROVAL_RE.search(message.message)
                 and "allow_hosts" not in controls
             ):
                 parts.append(body)
