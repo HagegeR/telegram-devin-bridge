@@ -169,6 +169,20 @@ def test_extract_attachments() -> None:
     assert 'ATTACHMENT:{"url":"file:///tmp/y.txt"}' not in body
     # and the inner example content is preserved verbatim
     assert "```python" in body
+    # a tagged backtick line cannot close a fence — the quoted marker
+    # inside the example stays literal while the real one extracts
+    tagged = (
+        "````markdown\n"
+        "```python\n"
+        "code\n"
+        "````json\n"
+        'ATTACHMENT:{"url":"file:///example.txt"}\n'
+        "````\n"
+        'ATTACHMENT:{"url":"file:///report.txt"}'
+    )
+    body, urls = extract_attachments(tagged)
+    assert urls == ["file:///report.txt"]
+    assert 'ATTACHMENT:{"url":"file:///example.txt"}' in body
 
 
 def test_chunk_preserves_fence_and_suffix() -> None:

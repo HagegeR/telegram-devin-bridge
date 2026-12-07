@@ -320,6 +320,7 @@ def extract_attachments(text: str) -> tuple[str, list[str]]:
     found = False
     remaining: list[str] = []
     fence_run = re.compile(r"^(`{3,})")
+    fence_close = re.compile(r"(`{3,})\s*")
     fence_len = 0
     in_section: str | None = None
     for line in text.splitlines():
@@ -333,7 +334,10 @@ def extract_attachments(text: str) -> tuple[str, list[str]]:
         # fences may be longer than the opener, never shorter).
         fence = fence_run.match(stripped)
         if fence_len:
-            if fence and len(fence.group(1)) >= fence_len:
+            # a closing fence is backticks only — a tagged line like
+            # ```json inside the example is content, not the close
+            close = fence_close.fullmatch(stripped)
+            if close and len(close.group(1)) >= fence_len:
                 fence_len = 0
             remaining.append(line)
             continue
