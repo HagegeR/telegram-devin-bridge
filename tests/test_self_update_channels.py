@@ -520,10 +520,6 @@ def test_bridge_supervised_caller_gets_termed(deploy_clone, tmp_path: Path):
     assert (clone / ".self-update-pending").exists()
 
 
-@pytest.mark.skipif(
-    getattr(os, "geteuid", lambda: -1)() != 0,
-    reason="the OpenRC branch is root-only",
-)
 def test_openrc_restart_sweeps_orphan_supervisors(deploy_clone, tmp_path: Path):
     # rc-service only stops the pidfile-tracked supervise-daemon — orphans
     # keep their child holding the port and the new code dies on
@@ -539,6 +535,13 @@ def test_openrc_restart_sweeps_orphan_supervisors(deploy_clone, tmp_path: Path):
         stub = stubbin / name
         stub.write_text(f'#!/bin/sh\necho "{name} $*" >> "{calls}"\n')
         stub.chmod(0o755)
+    # the OpenRC branch is guarded by `id -u` == 0; stub id so the test is
+    # root everywhere — uid 0, but no telegram-devin user (no re-exec)
+    idstub = stubbin / "id"
+    idstub.write_text(
+        '#!/bin/sh\nif [ "$1" = "-u" ]; then echo 0; else exit 1; fi\n'
+    )
+    idstub.chmod(0o755)
     pip = clone / ".venv" / "bin" / "pip"
     pip.parent.mkdir(parents=True)
     pip.write_text("#!/bin/sh\nexit 0\n")
@@ -572,10 +575,6 @@ def test_openrc_restart_sweeps_orphan_supervisors(deploy_clone, tmp_path: Path):
     assert "supervise-d[a]emon" in (pkill_lines[0] if pkill_lines else "")
 
 
-@pytest.mark.skipif(
-    getattr(os, "geteuid", lambda: -1)() != 0,
-    reason="the OpenRC branch is root-only",
-)
 def test_restart_command_runs_without_lock_fd(deploy_clone, tmp_path: Path):
     # the restart shell holds fd 9 on the update lock for serialization;
     # if the restart command inherits it, the new supervise-daemon holds
@@ -597,6 +596,13 @@ def test_restart_command_runs_without_lock_fd(deploy_clone, tmp_path: Path):
     pkill = stubbin / "pkill"
     pkill.write_text("#!/bin/sh\nexit 0\n")
     pkill.chmod(0o755)
+    # the OpenRC branch is guarded by `id -u` == 0; stub id so the test is
+    # root everywhere — uid 0, but no telegram-devin user (no re-exec)
+    idstub = stubbin / "id"
+    idstub.write_text(
+        '#!/bin/sh\nif [ "$1" = "-u" ]; then echo 0; else exit 1; fi\n'
+    )
+    idstub.chmod(0o755)
     pip = clone / ".venv" / "bin" / "pip"
     pip.parent.mkdir(parents=True)
     pip.write_text("#!/bin/sh\nexit 0\n")
