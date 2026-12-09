@@ -41,6 +41,7 @@ from app.formatting import (
     rich_paragraph,
     split_long_text,
 )
+from app.ghwatch import GhWatcher
 from app.local import MODEL_TIER_ICONS, LocalClient, is_local, sort_models
 from app.notify import register_notify_route
 from app.polling import run_polling
@@ -166,6 +167,7 @@ class Bridge:
         self.local.on_prompt_state = self._on_local_prompt_state
         self.local.resume_config = self._local_resume_config
         self.telegram = telegram
+        self.ghwatch = GhWatcher(settings, store, self.local, telegram)
         self.bot_username = settings.bot_username or ""
         self.bot_topics_enabled = False
         self.implicit_topics: dict[tuple[int, int], float] = {}
@@ -249,6 +251,10 @@ class Bridge:
             for request in self.store.list_access_requests("approved")
         }
         self._janitor_task = asyncio.create_task(self._janitor())
+        if self.settings.gh_watch_enabled:
+            task = asyncio.create_task(self.ghwatch.run())
+            self.background_tasks.add(task)
+            task.add_done_callback(self.background_tasks.discard)
         if not self._worker_tasks:
             self._worker_tasks = [
                 asyncio.create_task(self._update_worker())

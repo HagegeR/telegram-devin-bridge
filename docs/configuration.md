@@ -143,6 +143,9 @@ enables the `api` backend (any OpenAI-compatible `/v1` endpoint via
 | `SELF_UPDATE_CHANNEL` | no | unset | Release channel the updater tracks: a branch name, `stable`, `vX`, `vX.Y`, or a `vX.Y.Z` pin — see [versioning.md](versioning.md). Root-only, never admin-settable. |
 | `SELF_UPDATE_BRANCH` | no | `main` | Fallback when `SELF_UPDATE_CHANNEL` is unset (branch tracking only). |
 | `GITHUB_TOKEN` | no | unset | Enables richer GitHub metadata (e.g. PR cards). |
+| `GH_WATCH_ENABLED` | no | `true` | Poll GitHub PRs reported by local sessions (pull links scraped from their replies) and inject changes — check conclusions, merge/close, reviews, comments — back into the session as prompts. |
+| `GH_WATCH_INTERVAL_SECONDS` | no | `180` | Poll interval for the GitHub PR watcher (minimum 30). |
+| `GH_WATCH_BIN` | no | `gh` | GitHub CLI binary used for PR polling; must be authenticated for the watched repos. |
 
 ## Message and media behavior
 

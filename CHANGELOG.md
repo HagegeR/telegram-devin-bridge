@@ -8,6 +8,19 @@ and deployment update channels.
 
 ## [Unreleased]
 
+### Added
+
+- GitHub PR watcher for local sessions: pull-request links the agent
+  reports in its replies are recorded per session, and a background task
+  polls them via `gh` every `GH_WATCH_INTERVAL_SECONDS` (default 180).
+  Meaningful transitions — a check newly failing, all checks done, the PR
+  merging/closing/reopening, new reviews, new issue or inline comments —
+  post once to the session's topic and inject a `[github-watch]` prompt
+  into the session, so an agent can end its turn while waiting on GitHub
+  instead of polling CI inside the turn. Merged/closed watches deliver
+  once then deactivate. `GH_WATCH_ENABLED`, `GH_WATCH_INTERVAL_SECONDS`
+  and `GH_WATCH_BIN` configure it.
+
 ### Fixed
 
 - A local session whose `devin acp` subprocess stayed alive but stopped

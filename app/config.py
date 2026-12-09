@@ -110,6 +110,9 @@ class Settings(BaseSettings):
     telegram_attach_voice: bool = False
     crawl_sites: str = ""
     github_token: str | None = None
+    gh_watch_enabled: bool = True
+    gh_watch_interval_seconds: float = 180
+    gh_watch_bin: str = "gh"
     self_update_command: str = "sh deploy/self-update.sh"
 
     model_config = SettingsConfigDict(env_file=".env", env_prefix="", extra="ignore")

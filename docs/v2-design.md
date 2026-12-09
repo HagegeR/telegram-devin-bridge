@@ -116,6 +116,19 @@ alive, and stops when `status_enum` is not `working`/`resumed`/`resume_requested
   previous turn delivers un-attributed rather than claiming the newer
   message. The "⏳ Working…" status re-posts after delivered replies
   (10s cooldown) so progress stays last in the thread.
+- GitHub PR watcher (`ghwatch.py`): emitted local events are scanned for
+  `github.com/<org>/<repo>/pull/<n>` links, each (session, PR) pair is
+  recorded in `gh_watches` (deduped, survives restarts), and a background
+  task polls `gh` every `GH_WATCH_INTERVAL_SECONDS` (default 180): three
+  calls per watch (`pr checks`, `pr view`, latest `pulls/N/comments`).
+  Only meaningful transitions emit — a check newly reaching a terminal
+  conclusion, all-checks-done, merge/close/reopen, a new review, new
+  issue or inline comments; the first poll of a watch just records the
+  baseline. Each event posts once to the session's topic AND injects a
+  `[github-watch] …` prompt into the session (queued behind a live turn,
+  resuming an idle one), so agents can park instead of sleep-polling CI.
+  Merged/closed watches deliver once then deactivate. Disabled via
+  `GH_WATCH_ENABLED=false`; `GH_WATCH_BIN` overrides the `gh` binary.
 
 ### Inbound flow (webhook)
 1. Verify secret header (403 otherwise). Parse `update_id`; if already in `processed_updates` return `{accepted:true}`; else insert the marker + the full payload into `pending_updates` atomically, so a restart before dispatch replays it at startup instead of losing an accepted update.
