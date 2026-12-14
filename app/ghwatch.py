@@ -420,7 +420,7 @@ class GhWatcher:
     ) -> None:
         combined = await self._gh(
             "api", "--hostname", "github.com",
-            f"repos/{repo}/commits/{head}/status",
+            f"repos/{repo}/commits/{head}/status?per_page=100",
         )
         if not isinstance(combined, dict):
             return

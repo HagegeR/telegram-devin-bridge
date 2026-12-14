@@ -265,7 +265,9 @@ async def test_terminal_commit_status_uses_status_created_time(
     await watcher._cycle()
 
     assert bool(local.sent) is expected
-    assert api_calls == ["repos/o/r/commits/abc123/status"]
+    assert api_calls == [
+        "repos/o/r/commits/abc123/status?per_page=100"
+    ]
 
 
 def test_diff_initial_completion_after_watch_emits() -> None:
