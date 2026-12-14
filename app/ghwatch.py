@@ -225,6 +225,15 @@ def diff_pr_state(
     return events
 
 
+def _terminal_status_needs_timestamp(check: dict[str, Any]) -> bool:
+    if check.get("bucket") == "pending":
+        return False
+    completed = _iso_epoch(check.get("completedAt"))
+    # gh exports Go's zero time for commit statuses instead of their
+    # creation time; real completion timestamps are positive Unix time
+    return completed is None or completed <= 0
+
+
 def gh_watch_available(settings: Settings) -> bool:
     """True when polling is configured and the configured executable exists."""
     return bool(settings.gh_watch_enabled) and shutil.which(
@@ -286,11 +295,13 @@ class GhWatcher:
     def _register_new(self) -> None:
         scan_end = time.time()
         rows = self.store.list_local_events_since(self._last_scan, scan_end)
-        for session_id, message in rows:
+        for session_id, message, event_created in rows:
             if "github.com" not in message:
                 continue
             for repo, pr in extract_pr_refs(message):
-                self.store.upsert_gh_watch(repo, pr, session_id)
+                self.store.upsert_gh_watch(
+                    repo, pr, session_id, created_at=event_created
+                )
         self._last_scan = scan_end
 
     async def _poll_watch(self, watch: GhWatch) -> None:
@@ -312,6 +323,13 @@ class GhWatcher:
             "--repo", f"github.com/{watch.repo}",
             "--json", "state,reviews,comments,headRefOid",
         )
+        head = view.get("headRefOid")
+        if (
+            isinstance(head, str)
+            and head
+            and any(_terminal_status_needs_timestamp(c) for c in checks or [])
+        ):
+            await self._fill_status_timestamps(watch.repo, head, checks or [])
         review_comments = await self._gh(
             "api", "--hostname", "github.com",
             f"repos/{watch.repo}/pulls/{watch.pr}/comments"
@@ -396,6 +414,38 @@ class GhWatcher:
                 watch.session_id, exc,
             )
         return True
+
+    async def _fill_status_timestamps(
+        self, repo: str, head: str, checks: list[dict[str, Any]]
+    ) -> None:
+        combined = await self._gh(
+            "api", "--hostname", "github.com",
+            f"repos/{repo}/commits/{head}/status",
+        )
+        if not isinstance(combined, dict):
+            return
+        by_pair: dict[tuple[str, str], dict[str, Any]] = {}
+        for status in combined.get("statuses") or []:
+            context = str(status.get("context") or "")
+            target = str(status.get("target_url") or "")
+            key = (context, target)
+            existing = by_pair.get(key)
+            if existing is None or (
+                (_iso_epoch(status.get("created_at")) or 0)
+                > (_iso_epoch(existing.get("created_at")) or 0)
+            ):
+                by_pair[key] = status
+        for check in checks:
+            if not _terminal_status_needs_timestamp(check):
+                continue
+            name = str(check.get("name") or "")
+            link = str(check.get("link") or "")
+            status = by_pair.get((name, link))
+            if status is None:
+                continue
+            created = status.get("created_at") or status.get("updated_at")
+            if created:
+                check["completedAt"] = created
 
     async def _gh(self, *args: str) -> Any:
         proc = await asyncio.create_subprocess_exec(

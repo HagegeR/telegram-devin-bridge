@@ -4,6 +4,7 @@ import json
 import os
 import sqlite3
 import sys
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -164,6 +165,109 @@ def test_diff_new_head_completion_without_new_check_identity() -> None:
     assert diff_pr_state(new, new) == []
 
 
+def _iso(epoch: float) -> str:
+    return datetime.fromtimestamp(epoch, UTC).isoformat().replace(
+        "+00:00", "Z"
+    )
+
+
+@pytest.mark.asyncio
+async def test_first_poll_uses_pr_report_time_not_scan_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = Store(":memory:")
+    store.save_conversation(
+        conv_key="123",
+        chat_id=123,
+        thread_id=456,
+        session_id="local:sess-1",
+        session_url="https://example.local/session",
+        title="local",
+    )
+    store.append_local_event(
+        "local:sess-1", "1", None, "PR opened: https://github.com/o/r/pull/5"
+    )
+    store.connection.execute("UPDATE local_events SET created_at = 100")
+    store.connection.commit()
+    local = _Local()
+    watcher = GhWatcher(_Settings(), store, local, _Telegram())
+
+    async def fake_gh(*args: str):
+        if args[0:2] == ("pr", "checks"):
+            return [{
+                "name": "build",
+                "bucket": "pass",
+                "link": "run-1",
+                "startedAt": _iso(110),
+                "completedAt": _iso(150),
+            }]
+        if args[0:2] == ("pr", "view"):
+            return {
+                "state": "OPEN", "reviews": [], "comments": [],
+                "headRefOid": "sha",
+            }
+        return []
+
+    monkeypatch.setattr(watcher, "_gh", fake_gh)
+    await watcher._cycle()
+
+    assert len(local.sent) == 1
+    assert "all checks done — 1 pass, 0 skipped" in local.sent[0][1]
+    rows = store.list_gh_watches()
+    assert rows[0]["created_at"] == 100
+    store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("completed", "expected"), [(150.0, True), (50.0, False)])
+async def test_terminal_commit_status_uses_status_created_time(
+    monkeypatch: pytest.MonkeyPatch, completed: float, expected: bool
+) -> None:
+    store = _watcher_store(_Store())
+    key = ("o/r", 5, "local:sess-1")
+    store.rows[key] = {
+        "repo": "o/r",
+        "pr": 5,
+        "session_id": "local:sess-1",
+        "state_json": "{}",
+        "active": True,
+        "created_at": 100.0,
+    }
+    local = _Local()
+    watcher = GhWatcher(_Settings(), store, local, _Telegram())
+    api_calls: list[str] = []
+
+    async def fake_gh(*args: str):
+        if args[0:2] == ("pr", "checks"):
+            return [{
+                "name": "external",
+                "bucket": "fail",
+                "link": "https://ci.example/build/1",
+                "startedAt": "0001-01-01T00:00:00Z",
+                "completedAt": "0001-01-01T00:00:00Z",
+            }]
+        if args[0:2] == ("pr", "view"):
+            return {
+                "state": "OPEN", "reviews": [], "comments": [],
+                "headRefOid": "abc123",
+            }
+        if "commits/abc123/status" in args[-1]:
+            api_calls.append(args[-1])
+            return {"statuses": [{
+                "context": "external",
+                "target_url": "https://ci.example/build/1",
+                "created_at": _iso(completed),
+                "updated_at": _iso(completed),
+            }]}
+        return []
+
+    monkeypatch.setattr(watcher, "_gh", fake_gh)
+    await watcher._cycle()
+
+    assert bool(local.sent) is expected
+    assert api_calls == ["repos/o/r/commits/abc123/status"]
+
+
 def test_diff_initial_completion_after_watch_emits() -> None:
     new = {
         "state": "OPEN",
@@ -210,16 +314,17 @@ def test_diff_cancelled_checks_are_not_reported_as_failing() -> None:
 
 def test_store_remention_reactivates_without_resetting_state() -> None:
     store = Store(":memory:")
-    store.upsert_gh_watch("o/r", 5, "local:sess-1")
+    store.upsert_gh_watch("o/r", 5, "local:sess-1", created_at=100)
     store.update_gh_watch(
         "o/r", 5, "local:sess-1", '{"state":"OPEN"}', active=False
     )
 
-    store.upsert_gh_watch("o/r", 5, "local:sess-1")
+    store.upsert_gh_watch("o/r", 5, "local:sess-1", created_at=200)
 
     rows = store.list_gh_watches()
     assert len(rows) == 1
     assert rows[0]["state_json"] == '{"state":"OPEN"}'
+    assert rows[0]["created_at"] == 100
     store.close()
 
 
@@ -245,7 +350,7 @@ def test_store_deleting_local_events_deactivates_watches() -> None:
 class _Store:
     def __init__(self) -> None:
         self.rows: dict[tuple[str, int, str], dict] = {}
-        self.events: list[tuple[str, str]] = []
+        self.events: list[tuple[str, str, float]] = []
         self.conversations: dict[str, object] = {}
         self.silent = False
 
@@ -258,14 +363,16 @@ class _Store:
         # not see them again
         return [] if since > 0 else self.events
 
-    def upsert_gh_watch(self, repo: str, pr: int, session_id: str) -> None:
+    def upsert_gh_watch(
+        self, repo: str, pr: int, session_id: str, created_at=None
+    ) -> None:
         key = (repo, pr, session_id)
         if key in self.rows:
             self.rows[key]["active"] = True
             return
         self.rows[key] = {
             "repo": repo, "pr": pr, "session_id": session_id,
-            "state_json": "{}", "active": True,
+            "state_json": "{}", "active": True, "created_at": created_at,
         }
 
     def list_gh_watches(self):
@@ -328,7 +435,7 @@ async def test_cycle_registers_polls_and_delivers(
 ) -> None:
     store = _watcher_store(_Store())
     store.events = [
-        ("local:sess-1", "PR opened: https://github.com/o/r/pull/5")
+        ("local:sess-1", "PR opened: https://github.com/o/r/pull/5", 0.0)
     ]
     local = _Local()
     telegram = _Telegram()
@@ -455,7 +562,7 @@ async def test_failed_scan_does_not_drop_pr_mentions(
 ) -> None:
     store = _watcher_store(_Store())
     store.events = [
-        ("local:sess-1", "PR opened: https://github.com/o/r/pull/5")
+        ("local:sess-1", "PR opened: https://github.com/o/r/pull/5", 0.0)
     ]
     store.fail_scan = True
     watcher = GhWatcher(_Settings(), store, _Local(), _Telegram())
@@ -481,7 +588,7 @@ async def test_terminal_baseline_deactivates_without_delivery(
 ) -> None:
     store = _watcher_store(_Store())
     store.events = [
-        ("local:sess-1", "done https://github.com/o/r/pull/5")
+        ("local:sess-1", "done https://github.com/o/r/pull/5", 0.0)
     ]
     local = _Local()
     watcher = GhWatcher(_Settings(), store, local, _Telegram())
@@ -588,7 +695,7 @@ async def test_same_named_checks_remain_distinct_in_state(
 ) -> None:
     store = _watcher_store(_Store())
     store.events = [
-        ("local:sess-1", "PR opened: https://github.com/o/r/pull/5")
+        ("local:sess-1", "PR opened: https://github.com/o/r/pull/5", 0.0)
     ]
     watcher = GhWatcher(_Settings(), store, _Local(), _Telegram())
 

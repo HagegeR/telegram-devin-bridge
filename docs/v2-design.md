@@ -124,20 +124,21 @@ alive, and stops when `status_enum` is not `working`/`resumed`/`resume_requested
   recorded in `gh_watches` (deduped, survives restarts), and a background
   task polls `gh` 2.50+ every `GH_WATCH_INTERVAL_SECONDS` (default 180): three
   calls per watch (`pr checks`, `pr view`, latest `pulls/N/comments`),
-  explicitly targeting github.com even when `GH_HOST` names an Enterprise
-  default.
+  plus a commit-status lookup only when `gh` exports a terminal commit
+  status without its creation time. Calls explicitly target github.com even
+  when `GH_HOST` names an Enterprise default.
   Only meaningful transitions emit — a check newly reaching a terminal
   conclusion, a completed check run (including one that started and
   finished between polls or ran on a new head commit), all-checks-done,
   merge/close/reopen, a new review, new issue or inline comments. The
   first poll stays quiet for pre-existing state, reviews and comments;
-  checks completed after watch registration still report. Check outcomes
-  are counts, not check names, because those names are untrusted metadata
-  being injected into a host agent. Each event injects a `[github-watch] …`
-  prompt into the session and then posts the same delta once to the
-  session's topic, honoring the chat's silent-notification setting. A live
-  turn receives it as a steer like an operator follow-up; an idle
-  session resumes. Admission into the local backend is part of the
+  checks completed after the session reported the PR still report. Check
+  outcomes are counts, not check names, because those names are untrusted
+  metadata being injected into a host agent. Each event injects a
+  `[github-watch] …` prompt into the session and then posts the same delta
+  once to the session's topic, honoring the chat's silent-notification
+  setting. A live turn receives it as a steer like an operator follow-up;
+  an idle session resumes. Admission into the local backend is part of the
   observed state: when admission fails, the previous state stays stored
   and the next poll retries the event instead of dropping it. ACP has
   no prompt-accepted acknowledgement separate from turn completion, so

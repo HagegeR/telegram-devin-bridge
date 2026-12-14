@@ -1305,25 +1305,33 @@ class Store:
 
     def list_local_events_since(
         self, created_at: float, before: float
-    ) -> list[tuple[str, str]]:
+    ) -> list[tuple[str, str, float]]:
         with self.lock:
             rows = self.connection.execute(
-                "SELECT session_id, message FROM local_events"
+                "SELECT session_id, message, created_at FROM local_events"
                 " WHERE created_at > ? AND created_at <= ? ORDER BY created_at",
                 (created_at, before),
             ).fetchall()
-        return [(str(r[0]), str(r[1])) for r in rows]
+        return [(str(r[0]), str(r[1]), float(r[2])) for r in rows]
 
-    def upsert_gh_watch(self, repo: str, pr: int, session_id: str) -> None:
+    def upsert_gh_watch(
+        self,
+        repo: str,
+        pr: int,
+        session_id: str,
+        created_at: float | None = None,
+    ) -> None:
+        timestamp = time.time() if created_at is None else created_at
         with self.lock, self.connection:
-            # Re-mentioning must not reset the diff baseline and fire old
-            # state as new events; it only reactivates a lifecycle-stopped row
+            # Re-mentioning must not reset the diff baseline or report-time
+            # cutoff and fire old state as new events; it only reactivates a
+            # lifecycle-stopped row
             self.connection.execute(
                 "INSERT INTO gh_watches"
                 " (repo, pr, session_id, state_json, active, created_at)"
                 " VALUES (?, ?, ?, '{}', 1, ?)"
                 " ON CONFLICT(repo, pr, session_id) DO UPDATE SET active = 1",
-                (repo, pr, session_id, time.time()),
+                (repo, pr, session_id, timestamp),
             )
 
     def list_gh_watches(self) -> list[dict[str, object]]:
