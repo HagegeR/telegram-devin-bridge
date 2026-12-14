@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from types import SimpleNamespace
 
@@ -9,6 +10,10 @@ import pytest
 from app.commands import LOCAL_SYSTEM_PREAMBLE, preamble_for_platform
 from app.ghwatch import GhWatcher, diff_pr_state, extract_pr_refs
 from app.store import Store
+
+posix_only = pytest.mark.skipif(
+    os.name == "nt", reason="the fake gh executable is a POSIX shell shim"
+)
 
 
 def test_extract_pr_refs_finds_pull_urls() -> None:
@@ -404,12 +409,14 @@ def _process_watcher(binary: str) -> GhWatcher:
     return GhWatcher(settings, _Store(), _Local(), _Telegram())
 
 
+@posix_only
 @pytest.mark.asyncio
 async def test_gh_parses_json_output(tmp_path) -> None:
     watcher = _process_watcher(_gh_script(tmp_path, "printf '%s' '{\"ok\":true}'"))
     assert await watcher._gh("pr", "view", "5") == {"ok": True}
 
 
+@posix_only
 @pytest.mark.asyncio
 async def test_gh_nonzero_exit_includes_stderr(tmp_path) -> None:
     watcher = _process_watcher(
@@ -419,6 +426,7 @@ async def test_gh_nonzero_exit_includes_stderr(tmp_path) -> None:
         await watcher._gh("pr", "view", "5")
 
 
+@posix_only
 @pytest.mark.asyncio
 async def test_gh_timeout_kills_the_process(
     tmp_path, monkeypatch: pytest.MonkeyPatch
@@ -429,6 +437,7 @@ async def test_gh_timeout_kills_the_process(
         await watcher._gh("pr", "view", "5")
 
 
+@posix_only
 @pytest.mark.asyncio
 async def test_real_store_and_gh_subprocess_deliver_transition(
     tmp_path, monkeypatch: pytest.MonkeyPatch
