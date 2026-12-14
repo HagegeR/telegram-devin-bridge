@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
+from app.commands import LOCAL_SYSTEM_PREAMBLE, preamble_for_platform
 from app.ghwatch import GhWatcher, diff_pr_state, extract_pr_refs
+from app.store import Store
 
 
 def test_extract_pr_refs_finds_pull_urls() -> None:
@@ -86,20 +90,68 @@ def test_diff_new_review_and_comments() -> None:
     ]
 
 
+def test_diff_first_inline_review_comment() -> None:
+    old = {"state": "OPEN", "rc_id": None}
+    new = {"state": "OPEN", "rc_id": 11}
+    assert diff_pr_state(old, new) == ["new inline review comment"]
+
+
+def test_diff_cancelled_checks_are_not_reported_as_failing() -> None:
+    old = {"state": "OPEN", "checks": {"build": "pending"}}
+    new = {"state": "OPEN", "checks": {"build": "cancel"}}
+    assert diff_pr_state(old, new) == [
+        'check "build" cancelled',
+        "all checks done — 0 pass, 0 skipped, 1 cancelled",
+    ]
+
+
+def test_store_remention_reactivates_without_resetting_state() -> None:
+    store = Store(":memory:")
+    store.upsert_gh_watch("o/r", 5, "local:sess-1")
+    store.update_gh_watch(
+        "o/r", 5, "local:sess-1", '{"state":"OPEN"}', active=False
+    )
+
+    store.upsert_gh_watch("o/r", 5, "local:sess-1")
+
+    rows = store.list_gh_watches()
+    assert len(rows) == 1
+    assert rows[0]["state_json"] == '{"state":"OPEN"}'
+    store.close()
+
+
+def test_local_preamble_teaches_pr_watch_parking() -> None:
+    assert "[github-watch]" in LOCAL_SYSTEM_PREAMBLE
+    assert "end your turn" in LOCAL_SYSTEM_PREAMBLE
+    assert "[github-watch]" not in preamble_for_platform(
+        "local", gh_watch_enabled=False
+    )
+
+
 class _Store:
     def __init__(self) -> None:
         self.rows: dict[tuple[str, int, str], dict] = {}
         self.events: list[tuple[str, str]] = []
+        self.conversations: dict[str, object] = {}
 
-    def list_local_events_since(self, since: float):
-        return self.events
+    def list_local_events_since(self, since: float, before=None):
+        if getattr(self, "fail_scan", False):
+            self.fail_scan = False
+            raise sqlite3.Error("database busy")
+        # the fixture events were written before the first scan (created at
+        # epoch 0 for this harness), so a cursor that already advanced must
+        # not see them again
+        return [] if since > 0 else self.events
 
     def upsert_gh_watch(self, repo: str, pr: int, session_id: str) -> None:
-        self.rows.setdefault(
-            (repo, pr, session_id),
-            {"repo": repo, "pr": pr, "session_id": session_id,
-             "state_json": "{}", "active": True},
-        )
+        key = (repo, pr, session_id)
+        if key in self.rows:
+            self.rows[key]["active"] = True
+            return
+        self.rows[key] = {
+            "repo": repo, "pr": pr, "session_id": session_id,
+            "state_json": "{}", "active": True,
+        }
 
     def list_gh_watches(self):
         return list(self.rows.values())
@@ -109,8 +161,11 @@ class _Store:
         row["state_json"] = state_json
         row["active"] = active
 
+    def deactivate_gh_watch(self, repo, pr, session_id) -> None:
+        self.rows[(repo, pr, session_id)]["active"] = False
+
     def get_conversation_for_session(self, session_id: str):
-        return None
+        return self.conversations.get(session_id)
 
 
 class _Settings:
@@ -121,25 +176,42 @@ class _Settings:
 class _Local:
     def __init__(self) -> None:
         self.sent: list[tuple[str, str]] = []
+        self.fail = False
 
     async def send_message(self, session_id: str, message: str) -> None:
+        if self.fail:
+            raise RuntimeError("session is gone")
         self.sent.append((session_id, message))
 
 
 class _Telegram:
-    pass
+    def __init__(self) -> None:
+        self.sent: list[tuple[int, str, int | None]] = []
+
+    async def send_message(
+        self, chat_id: int, text: str, *, thread_id: int | None = None
+    ) -> None:
+        self.sent.append((chat_id, text, thread_id))
+
+
+def _watcher_store(store: _Store) -> _Store:
+    store.conversations["local:sess-1"] = SimpleNamespace(
+        chat_id=123, thread_id=456
+    )
+    return store
 
 
 @pytest.mark.asyncio
 async def test_cycle_registers_polls_and_delivers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    store = _Store()
+    store = _watcher_store(_Store())
     store.events = [
         ("local:sess-1", "PR opened: https://github.com/o/r/pull/5")
     ]
     local = _Local()
-    watcher = GhWatcher(_Settings(), store, local, _Telegram())
+    telegram = _Telegram()
+    watcher = GhWatcher(_Settings(), store, local, telegram)
     baseline = {
         "checks": [{"name": "build", "state": "SUCCESS", "bucket": "pass"}],
         "view": {"state": "OPEN", "reviews": [], "comments": []},
@@ -161,7 +233,7 @@ async def test_cycle_registers_polls_and_delivers(
     assert json.loads(row["state_json"])["state"] == "OPEN"
     assert local.sent == []  # baseline poll delivers nothing
 
-    # second cycle: a check now fails -> event injected + topic post skipped
+    # second cycle: a check now fails -> event injected + posted to the topic
     baseline["checks"] = [{"name": "build", "state": "FAILURE", "bucket": "fail"}]
     await watcher._cycle()
     assert len(local.sent) == 1
@@ -169,8 +241,114 @@ async def test_cycle_registers_polls_and_delivers(
     assert session_id == "local:sess-1"
     assert 'check "build" failed' in text
     assert "https://github.com/o/r/pull/5" in text
+    assert len(telegram.sent) == 1
+    assert telegram.sent[0][0] == 123
+    assert telegram.sent[0][2] == 456
 
     # terminal state deactivates the watch
     baseline["view"] = {"state": "MERGED", "reviews": [], "comments": []}
     await watcher._cycle()
     assert store.rows[("o/r", 5, "local:sess-1")]["active"] is False
+
+
+@pytest.mark.asyncio
+async def test_failed_injection_keeps_state_for_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _watcher_store(_Store())
+    key = ("o/r", 5, "local:sess-1")
+    old_state = {
+        "state": "OPEN",
+        "checks": {"build": "pending"},
+        "reviews": [],
+        "comments": 0,
+        "rc_id": None,
+    }
+    store.rows[key] = {
+        "repo": "o/r",
+        "pr": 5,
+        "session_id": "local:sess-1",
+        "state_json": json.dumps(old_state),
+        "active": True,
+    }
+    local = _Local()
+    local.fail = True
+    telegram = _Telegram()
+    watcher = GhWatcher(_Settings(), store, local, telegram)
+
+    async def fake_gh(*args: str):
+        if args[0:2] == ("pr", "checks"):
+            return [{"name": "build", "state": "FAILURE", "bucket": "fail"}]
+        if args[0:2] == ("pr", "view"):
+            return {"state": "OPEN", "reviews": [], "comments": []}
+        return []
+
+    monkeypatch.setattr(watcher, "_gh", fake_gh)
+    await watcher._cycle()
+    assert json.loads(store.rows[key]["state_json"]) == old_state
+    assert store.rows[key]["active"] is True
+    assert local.sent == []
+    assert telegram.sent == []
+
+    local.fail = False
+    await watcher._cycle()
+    assert len(local.sent) == 1
+    assert len(telegram.sent) == 1
+    assert json.loads(store.rows[key]["state_json"])["checks"] == {"build": "fail"}
+
+
+@pytest.mark.asyncio
+async def test_watch_without_conversation_deactivates_without_injection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _Store()
+    key = ("o/r", 5, "local:sess-gone")
+    store.rows[key] = {
+        "repo": "o/r",
+        "pr": 5,
+        "session_id": "local:sess-gone",
+        "state_json": json.dumps({"state": "OPEN", "checks": {"build": "pending"}}),
+        "active": True,
+    }
+    local = _Local()
+    telegram = _Telegram()
+    watcher = GhWatcher(_Settings(), store, local, telegram)
+
+    async def fake_gh(*args: str):
+        if args[0:2] == ("pr", "checks"):
+            return [{"name": "build", "state": "FAILURE", "bucket": "fail"}]
+        if args[0:2] == ("pr", "view"):
+            return {"state": "OPEN", "reviews": [], "comments": []}
+        return []
+
+    monkeypatch.setattr(watcher, "_gh", fake_gh)
+    await watcher._cycle()
+    assert store.rows[key]["active"] is False
+    assert local.sent == []
+    assert telegram.sent == []
+
+
+@pytest.mark.asyncio
+async def test_failed_scan_does_not_drop_pr_mentions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _watcher_store(_Store())
+    store.events = [
+        ("local:sess-1", "PR opened: https://github.com/o/r/pull/5")
+    ]
+    store.fail_scan = True
+    watcher = GhWatcher(_Settings(), store, _Local(), _Telegram())
+
+    with pytest.raises(sqlite3.Error):
+        await watcher._cycle()
+
+    async def fake_gh(*args: str):
+        if args[0:2] == ("pr", "checks"):
+            return []
+        if args[0:2] == ("pr", "view"):
+            return {"state": "OPEN", "reviews": [], "comments": []}
+        return []
+
+    monkeypatch.setattr(watcher, "_gh", fake_gh)
+    await watcher._cycle()
+    assert ("o/r", 5, "local:sess-1") in store.rows

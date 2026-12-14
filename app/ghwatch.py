@@ -66,13 +66,16 @@ def extract_pr_refs(text: str) -> list[tuple[str, int]]:
 
 
 def _summarize_checks(checks: dict[str, str]) -> str:
-    fails = [name for name, b in checks.items() if b in _TERMINAL_BUCKETS]
+    fails = [name for name, b in checks.items() if b == "fail"]
+    cancels = sum(1 for b in checks.values() if b == "cancel")
     passes = sum(1 for b in checks.values() if b == "pass")
     skips = sum(1 for b in checks.values() if b == "skipping")
     summary = f"all checks done — {passes} pass, {skips} skipped"
     if fails:
         shown = ", ".join(fails[:4])
         summary += f", {len(fails)} failing: {shown}"
+    if cancels:
+        summary += f", {cancels} cancelled"
     return summary
 
 
@@ -108,7 +111,7 @@ def diff_pr_state(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
     if comments_new > comments_old:
         events.append(f"{comments_new - comments_old} new PR comment(s)")
     rc_new = new.get("rc_id")
-    if rc_new and old.get("rc_id") is not None and rc_new != old.get("rc_id"):
+    if rc_new and rc_new != old.get("rc_id"):
         events.append("new inline review comment")
     return events
 
@@ -151,6 +154,11 @@ class GhWatcher:
                 state_json=str(row["state_json"]),
                 active=bool(row["active"]),
             )
+            if self.store.get_conversation_for_session(watch.session_id) is None:
+                self.store.deactivate_gh_watch(
+                    watch.repo, watch.pr, watch.session_id
+                )
+                continue
             try:
                 await self._poll_watch(watch)
             except (RuntimeError, ValueError, OSError, sqlite3.Error) as exc:
@@ -159,12 +167,14 @@ class GhWatcher:
                 )
 
     def _register_new(self) -> None:
-        since, self._last_scan = self._last_scan, time.time()
-        for session_id, message in self.store.list_local_events_since(since):
+        scan_end = time.time()
+        rows = self.store.list_local_events_since(self._last_scan, scan_end)
+        for session_id, message in rows:
             if "github.com" not in message:
                 continue
             for repo, pr in extract_pr_refs(message):
                 self.store.upsert_gh_watch(repo, pr, session_id)
+        self._last_scan = scan_end
 
     async def _poll_watch(self, watch: GhWatch) -> None:
         checks = await self._gh(
@@ -193,6 +203,8 @@ class GhWatcher:
         }
         old_state: dict[str, Any] = json.loads(watch.state_json or "{}")
         events = diff_pr_state(old_state, new_state)
+        if events and not await self._deliver(watch, events):
+            return
         settled = new_state["state"] in _TERMINAL_STATES
         self.store.update_gh_watch(
             watch.repo,
@@ -201,15 +213,19 @@ class GhWatcher:
             json.dumps(new_state),
             active=not settled,
         )
-        if not events:
-            return
-        await self._deliver(watch, events)
 
-    async def _deliver(self, watch: GhWatch, events: list[str]) -> None:
+    async def _deliver(self, watch: GhWatch, events: list[str]) -> bool:
         body = "\n".join(f"- {event}" for event in events)
         text = (
             f"[github-watch] {watch.repo}#{watch.pr}\n{body}\n{watch.url}"
         )
+        try:
+            await self.local.send_message(watch.session_id, text)
+        except (RuntimeError, OSError) as exc:
+            logger.warning(
+                "gh-watch inject failed for %s: %s", watch.session_id, exc
+            )
+            return False
         conv = self.store.get_conversation_for_session(watch.session_id)
         if conv is not None:
             try:
@@ -221,12 +237,7 @@ class GhWatcher:
                     "gh-watch topic post failed for %s: %s",
                     watch.session_id, exc,
                 )
-        try:
-            await self.local.send_message(watch.session_id, text)
-        except (RuntimeError, OSError) as exc:
-            logger.warning(
-                "gh-watch inject failed for %s: %s", watch.session_id, exc
-            )
+        return True
 
     async def _gh(self, *args: str) -> Any:
         proc = await asyncio.create_subprocess_exec(

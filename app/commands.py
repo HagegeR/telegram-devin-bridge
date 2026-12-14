@@ -62,6 +62,12 @@ SYSTEM_PREAMBLE = (
     "User message: "
 )
 
+_GH_WATCH_PREAMBLE = (
+    " When you report a GitHub pull-request URL, the bridge watches it and "
+    "injects `[github-watch]` updates; if you are only waiting on CI or "
+    "review, end your turn instead of polling."
+)
+
 LOCAL_SYSTEM_PREAMBLE = SYSTEM_PREAMBLE.replace(
     "For rich or long results (tables, charts, reports), attach a "
     "self-contained .html file; the bridge serves it and adds an Open button. ",
@@ -73,11 +79,20 @@ LOCAL_SYSTEM_PREAMBLE = SYSTEM_PREAMBLE.replace(
     "button. Never send only a host path, `<ref_file>` citation, or "
     "workspace-relative path for a user-facing file; Telegram users cannot "
     "open files on the bridge host. Keep attached files under 50 MB. ",
+).replace(
+    "\n\nUser message: ",
+    _GH_WATCH_PREAMBLE + "\n\nUser message: ",
 )
 
 
-def preamble_for_platform(platform: str | None) -> str:
-    return LOCAL_SYSTEM_PREAMBLE if platform == "local" else SYSTEM_PREAMBLE
+def preamble_for_platform(
+    platform: str | None, *, gh_watch_enabled: bool = True
+) -> str:
+    if platform != "local":
+        return SYSTEM_PREAMBLE
+    if gh_watch_enabled:
+        return LOCAL_SYSTEM_PREAMBLE
+    return LOCAL_SYSTEM_PREAMBLE.replace(_GH_WATCH_PREAMBLE, "")
 
 _STATUS_LABELS = {
     "working": "⏳ working",
@@ -1161,7 +1176,9 @@ async def handle_command(
             # the next, user-visible turn
             conversation = await runtime.create_session_for_message(
                 message,
-                LOCAL_SYSTEM_PREAMBLE,
+                preamble_for_platform(
+                    "local", gh_watch_enabled=runtime.settings.gh_watch_enabled
+                ),
                 runtime.store.get_setting(f"pending_title:{conv_key}"),
                 last_user_text=forwarded,
                 start_watcher=False,
@@ -1445,7 +1462,10 @@ async def _playbook(
         _thread_id(message),
         is_forum=is_topic_chat(message),
     )
-    preamble = preamble_for_platform(runtime.store.get_settings(conv_key).platform)
+    preamble = preamble_for_platform(
+        runtime.store.get_settings(conv_key).platform,
+        gh_watch_enabled=runtime.settings.gh_watch_enabled,
+    )
     await runtime.create_session_for_message(
         message,
         preamble + prompt,

@@ -1299,13 +1299,13 @@ class Store:
             )
 
     def list_local_events_since(
-        self, created_at: float
+        self, created_at: float, before: float
     ) -> list[tuple[str, str]]:
         with self.lock:
             rows = self.connection.execute(
                 "SELECT session_id, message FROM local_events"
-                " WHERE created_at > ? ORDER BY created_at",
-                (created_at,),
+                " WHERE created_at > ? AND created_at <= ? ORDER BY created_at",
+                (created_at, before),
             ).fetchall()
         return [(str(r[0]), str(r[1])) for r in rows]
 
@@ -1317,7 +1317,7 @@ class Store:
                 "INSERT INTO gh_watches"
                 " (repo, pr, session_id, state_json, active, created_at)"
                 " VALUES (?, ?, ?, '{}', 1, ?)"
-                " ON CONFLICT(repo, pr, session_id) DO NOTHING",
+                " ON CONFLICT(repo, pr, session_id) DO UPDATE SET active = 1",
                 (repo, pr, session_id, time.time()),
             )
 
@@ -1353,6 +1353,14 @@ class Store:
                 " checked_at = ?"
                 " WHERE repo = ? AND pr = ? AND session_id = ?",
                 (state_json, int(active), time.time(), repo, pr, session_id),
+            )
+
+    def deactivate_gh_watch(self, repo: str, pr: int, session_id: str) -> None:
+        with self.lock, self.connection:
+            self.connection.execute(
+                "UPDATE gh_watches SET active = 0, checked_at = ?"
+                " WHERE repo = ? AND pr = ? AND session_id = ?",
+                (time.time(), repo, pr, session_id),
             )
 
     def add_report(

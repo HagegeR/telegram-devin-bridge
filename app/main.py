@@ -230,6 +230,7 @@ class Bridge:
         self.lock_refs: dict[str, int] = {}
         self.background_tasks: set[asyncio.Task[None]] = set()
         self._janitor_task: asyncio.Task[None] | None = None
+        self._gh_watch_task: asyncio.Task[None] | None = None
         self.denied_notices: dict[tuple[int, int], float] = {}
         self._update_queue: asyncio.Queue[Mapping[str, object]] = asyncio.Queue(
             maxsize=_UPDATE_QUEUE_SIZE
@@ -310,9 +311,7 @@ class Bridge:
         }
         self._janitor_task = asyncio.create_task(self._janitor())
         if self.settings.gh_watch_enabled:
-            task = asyncio.create_task(self.ghwatch.run())
-            self.background_tasks.add(task)
-            task.add_done_callback(self.background_tasks.discard)
+            self._gh_watch_task = asyncio.create_task(self.ghwatch.run())
         if not self._worker_tasks:
             self._worker_tasks = [
                 asyncio.create_task(self._update_worker())
@@ -663,6 +662,10 @@ class Bridge:
             self._janitor_task.cancel()
             await asyncio.gather(self._janitor_task, return_exceptions=True)
             self._janitor_task = None
+        if self._gh_watch_task is not None:
+            self._gh_watch_task.cancel()
+            await asyncio.gather(self._gh_watch_task, return_exceptions=True)
+            self._gh_watch_task = None
         for task in self._worker_tasks:
             task.cancel()
         if self._worker_tasks:
@@ -1825,7 +1828,8 @@ class Bridge:
             conversation = await self.create_session_for_message(
                 message,
                 preamble_for_platform(
-                    self.store.get_settings(conv_key).platform
+                    self.store.get_settings(conv_key).platform,
+                    gh_watch_enabled=self.settings.gh_watch_enabled,
                 )
                 + text,
                 title,
