@@ -87,6 +87,15 @@ def deploy_clone(tmp_path: Path):
     return clone, work
 
 
+@pytest.fixture(autouse=True)
+def host_devin_isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Deploy tests get a harmless CLI unless one is explicitly under test."""
+    devin = tmp_path / "host-devin"
+    devin.write_text("#!/bin/sh\nexit 0\n")
+    devin.chmod(0o755)
+    monkeypatch.setenv("DEVIN_LOCAL_CLI", str(devin))
+
+
 def check(clone: Path, channel: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["sh", "deploy/self-update.sh", "--check", channel],
@@ -457,8 +466,24 @@ def test_update_without_flock_uses_windows_venv(deploy_clone, tmp_path: Path):
     pip.parent.mkdir(parents=True)
     pip.write_text("#!/bin/sh\ntouch pip-ran\n")
     pip.chmod(0o755)
-    env = {**os.environ, **GIT_ENV, "PATH": _path_without(tmp_path, "flock")}
-    env.pop("INVOCATION_ID", None)
+    # host service/CLI names stay out too: the lock fallback must run in
+    # the throwaway clone, never mutate the host service or devin install
+    env = {
+        **os.environ,
+        **GIT_ENV,
+        "PATH": f"{_nonroot_id_stub(tmp_path)}:"
+        + _path_without(
+            tmp_path, "flock", "rc-service", "systemctl", "pkill", "devin"
+        ),
+    }
+    for var in (
+        "INVOCATION_ID",
+        "RC_SVCNAME",
+        "BRIDGE_SUPERVISED",
+        "BRIDGE_PID",
+        "DEVIN_LOCAL_CLI",
+    ):
+        env.pop(var, None)
 
     def run() -> subprocess.CompletedProcess:
         return subprocess.run(
@@ -485,6 +510,7 @@ def test_update_without_flock_uses_windows_venv(deploy_clone, tmp_path: Path):
 
     result = run()
     assert result.returncode == 0, result.stdout + result.stderr
+    assert "restart telegram-devin-bridge manually" in result.stdout
     assert (clone / "pip-ran").exists()
     assert not (clone / ".self-update.lock.d").exists()
 
@@ -659,7 +685,13 @@ def test_deploy_kicks_off_devin_update_without_lock_fd(
         **GIT_ENV,
         "PATH": f"{_nonroot_id_stub(tmp_path)}:{stubbin}:{os.environ['PATH']}",
     }
-    for var in ("INVOCATION_ID", "RC_SVCNAME", "BRIDGE_SUPERVISED", "BRIDGE_PID"):
+    for var in (
+        "INVOCATION_ID",
+        "RC_SVCNAME",
+        "BRIDGE_SUPERVISED",
+        "BRIDGE_PID",
+        "DEVIN_LOCAL_CLI",
+    ):
         env.pop(var, None)
     result = subprocess.run(
         ["sh", "deploy/self-update.sh", "main"],
@@ -698,7 +730,13 @@ def test_failing_devin_update_does_not_fail_deploy(
         **GIT_ENV,
         "PATH": f"{_nonroot_id_stub(tmp_path)}:{stubbin}:{os.environ['PATH']}",
     }
-    for var in ("INVOCATION_ID", "RC_SVCNAME", "BRIDGE_SUPERVISED", "BRIDGE_PID"):
+    for var in (
+        "INVOCATION_ID",
+        "RC_SVCNAME",
+        "BRIDGE_SUPERVISED",
+        "BRIDGE_PID",
+        "DEVIN_LOCAL_CLI",
+    ):
         env.pop(var, None)
     result = subprocess.run(
         ["sh", "deploy/self-update.sh", "main"],
