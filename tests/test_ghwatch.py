@@ -128,6 +128,17 @@ def test_local_preamble_teaches_pr_watch_parking() -> None:
     )
 
 
+def test_store_deleting_local_events_deactivates_watches() -> None:
+    store = Store(":memory:")
+    store.append_local_event("local:sess-1", "1", None, "done")
+    store.upsert_gh_watch("o/r", 5, "local:sess-1")
+
+    store.delete_local_events("local:sess-1")
+
+    assert store.list_gh_watches() == []
+    store.close()
+
+
 class _Store:
     def __init__(self) -> None:
         self.rows: dict[tuple[str, int, str], dict] = {}
@@ -154,7 +165,7 @@ class _Store:
         }
 
     def list_gh_watches(self):
-        return list(self.rows.values())
+        return [row for row in self.rows.values() if row["active"]]
 
     def update_gh_watch(self, repo, pr, session_id, state_json, *, active=True):
         row = self.rows[(repo, pr, session_id)]
@@ -352,3 +363,125 @@ async def test_failed_scan_does_not_drop_pr_mentions(
     monkeypatch.setattr(watcher, "_gh", fake_gh)
     await watcher._cycle()
     assert ("o/r", 5, "local:sess-1") in store.rows
+
+
+@pytest.mark.asyncio
+async def test_terminal_baseline_deactivates_without_delivery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _watcher_store(_Store())
+    store.events = [
+        ("local:sess-1", "done https://github.com/o/r/pull/5")
+    ]
+    local = _Local()
+    watcher = GhWatcher(_Settings(), store, local, _Telegram())
+
+    async def fake_gh(*args: str):
+        if args[0:2] == ("pr", "checks"):
+            return []
+        if args[0:2] == ("pr", "view"):
+            return {"state": "MERGED", "reviews": [], "comments": []}
+        return []
+
+    monkeypatch.setattr(watcher, "_gh", fake_gh)
+    await watcher._cycle()
+
+    key = ("o/r", 5, "local:sess-1")
+    assert store.rows[key]["active"] == 0
+    assert local.sent == []
+
+
+def _gh_script(tmp_path, body: str) -> str:
+    script = tmp_path / "gh"
+    script.write_text(f"#!/bin/sh\n{body}\n")
+    script.chmod(0o755)
+    return str(script)
+
+
+def _process_watcher(binary: str) -> GhWatcher:
+    settings = _Settings()
+    settings.gh_watch_bin = binary
+    return GhWatcher(settings, _Store(), _Local(), _Telegram())
+
+
+@pytest.mark.asyncio
+async def test_gh_parses_json_output(tmp_path) -> None:
+    watcher = _process_watcher(_gh_script(tmp_path, "printf '%s' '{\"ok\":true}'"))
+    assert await watcher._gh("pr", "view", "5") == {"ok": True}
+
+
+@pytest.mark.asyncio
+async def test_gh_nonzero_exit_includes_stderr(tmp_path) -> None:
+    watcher = _process_watcher(
+        _gh_script(tmp_path, "echo nope >&2\nexit 3")
+    )
+    with pytest.raises(RuntimeError, match="nope"):
+        await watcher._gh("pr", "view", "5")
+
+
+@pytest.mark.asyncio
+async def test_gh_timeout_kills_the_process(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    watcher = _process_watcher(_gh_script(tmp_path, "exec sleep 5"))
+    monkeypatch.setattr("app.ghwatch._GH_TIMEOUT_SECONDS", 0.01)
+    with pytest.raises(RuntimeError, match="timed out"):
+        await watcher._gh("pr", "view", "5")
+
+
+@pytest.mark.asyncio
+async def test_real_store_and_gh_subprocess_deliver_transition(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checks = tmp_path / "checks.json"
+    checks.write_text(
+        json.dumps([{"name": "build", "state": "PENDING", "bucket": "pending"}])
+    )
+    view = tmp_path / "view.json"
+    view.write_text(json.dumps({"state": "OPEN", "reviews": [], "comments": []}))
+    script = tmp_path / "gh"
+    script.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1 $2" = "pr checks" ]; then cat "$GH_CHECKS";\n'
+        'elif [ "$1 $2" = "pr view" ]; then cat "$GH_VIEW";\n'
+        "else printf '[]'; fi\n"
+    )
+    script.chmod(0o755)
+
+    store = Store(str(tmp_path / "bridge.sqlite3"))
+    store.save_conversation(
+        conv_key="123:456",
+        chat_id=123,
+        thread_id=456,
+        session_id="local:sess-1",
+        session_url="local",
+        title="smoke",
+    )
+    store.append_local_event(
+        "local:sess-1", "1", None,
+        "PR opened: https://github.com/o/r/pull/5",
+    )
+    settings = _Settings()
+    settings.gh_watch_bin = str(script)
+    local = _Local()
+    telegram = _Telegram()
+    watcher = GhWatcher(settings, store, local, telegram)
+
+    monkeypatch.setenv("GH_CHECKS", str(checks))
+    monkeypatch.setenv("GH_VIEW", str(view))
+    try:
+        await watcher._cycle()
+        assert local.sent == []
+
+        checks.write_text(
+            json.dumps([{"name": "build", "state": "FAILURE", "bucket": "fail"}])
+        )
+        await watcher._cycle()
+    finally:
+        store.close()
+
+    assert len(local.sent) == 1
+    assert 'check "build" failed' in local.sent[0][1]
+    assert len(telegram.sent) == 1
+    assert telegram.sent[0][0] == 123
+    assert telegram.sent[0][2] == 456

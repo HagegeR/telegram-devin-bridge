@@ -127,11 +127,17 @@ alive, and stops when `status_enum` is not `working`/`resumed`/`resume_requested
   Only meaningful transitions emit — a check newly reaching a terminal
   conclusion, all-checks-done, merge/close/reopen, a new review, new
   issue or inline comments; the first poll of a watch just records the
-  baseline. Each event posts once to the session's topic AND injects a
-  `[github-watch] …` prompt into the session (queued behind a live turn,
-  resuming an idle one), so agents can park instead of sleep-polling CI.
-  Merged/closed watches deliver once then deactivate. Disabled via
-  `GH_WATCH_ENABLED=false`; `GH_WATCH_BIN` overrides the `gh` binary.
+  baseline. Each event injects a `[github-watch] …` prompt into the
+  session and then posts the same delta once to the session's topic. A
+  live turn receives it as a steer like an operator follow-up; an idle
+  session resumes. Injection is part of the observed state: when it
+  fails, the previous state stays stored and the next poll retries the
+  event instead of dropping it. A watch whose session no longer has a
+  conversation deactivates instead of resurrecting a detached/stopped
+  session; re-mentioning the PR reactivates the row without resetting
+  the baseline. Merged/closed watches deliver once then deactivate.
+  Disabled via `GH_WATCH_ENABLED=false`; `GH_WATCH_BIN` overrides the
+  `gh` binary.
 
 ### Inbound flow (webhook)
 1. Verify secret header (403 otherwise). Parse `update_id`; if already in `processed_updates` return `{accepted:true}`; else insert the marker + the full payload into `pending_updates` atomically, so a restart before dispatch replays it at startup instead of losing an accepted update.
@@ -351,7 +357,11 @@ Loop every `DEVIN_POLL_SECONDS` (default 3):
     `LOCAL_SYSTEM_PREAMBLE` (the cloud preamble, except the rich-result
     paragraph), which teaches the agent to write the file and emit
     `ATTACHMENT:{"url":"file:///absolute/path"}` on its own line rather
-    than sending only a host path or `<ref_file>` citation. The local
+    than sending only a host path or `<ref_file>` citation. When
+    `GH_WATCH_ENABLED` is on, the local preamble also teaches that a
+    reported GitHub pull-request URL is watched and the agent can end
+    its turn instead of polling CI/review; `preamble_for_platform`
+    strips that sentence when the watcher is disabled. The local
     backend accepts only `file://` URLs for absolute regular files on
     the local host (empty/`localhost` authority, no query/fragment, at
     most 50 MB), infers their content type from the filename, and the

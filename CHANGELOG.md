@@ -17,9 +17,12 @@ and deployment update channels.
   merging/closing/reopening, new reviews, new issue or inline comments —
   post once to the session's topic and inject a `[github-watch]` prompt
   into the session, so an agent can end its turn while waiting on GitHub
-  instead of polling CI inside the turn. Merged/closed watches deliver
-  once then deactivate. `GH_WATCH_ENABLED`, `GH_WATCH_INTERVAL_SECONDS`
-  and `GH_WATCH_BIN` configure it.
+  instead of polling CI inside the turn; the local session preamble
+  teaches that handoff. Failed injections keep their prior state and
+  retry, and watches for detached/stopped sessions deactivate instead
+  of resurrecting them. Merged/closed watches deliver once then
+  deactivate. `GH_WATCH_ENABLED`, `GH_WATCH_INTERVAL_SECONDS` and
+  `GH_WATCH_BIN` configure it.
 
 ### Fixed
 

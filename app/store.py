@@ -1290,6 +1290,11 @@ class Store:
             self.connection.execute(
                 "DELETE FROM local_events WHERE session_id = ?", (session_id,)
             )
+            # session/delete is terminal; a later poll must not resurrect it
+            self.connection.execute(
+                "UPDATE gh_watches SET active = 0 WHERE session_id = ?",
+                (session_id,),
+            )
 
     def cleanup_local_events(self, max_age_seconds: float = 7 * 86400) -> None:
         with self.lock, self.connection:
@@ -1311,8 +1316,8 @@ class Store:
 
     def upsert_gh_watch(self, repo: str, pr: int, session_id: str) -> None:
         with self.lock, self.connection:
-            # DO NOTHING on conflict: re-mentioning a PR must not reset the
-            # diff baseline and fire old state as new events
+            # Re-mentioning must not reset the diff baseline and fire old
+            # state as new events; it only reactivates a lifecycle-stopped row
             self.connection.execute(
                 "INSERT INTO gh_watches"
                 " (repo, pr, session_id, state_json, active, created_at)"

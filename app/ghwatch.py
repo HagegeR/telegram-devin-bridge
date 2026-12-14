@@ -48,7 +48,6 @@ class GhWatch:
     pr: int
     session_id: str
     state_json: str
-    active: bool
 
     @property
     def url(self) -> str:
@@ -124,7 +123,6 @@ class GhWatcher:
         local: LocalClient,
         telegram: TelegramClient,
     ) -> None:
-        self.settings = settings
         self.store = store
         self.local = local
         self.telegram = telegram
@@ -152,7 +150,6 @@ class GhWatcher:
                 pr=int(row["pr"]),
                 session_id=str(row["session_id"]),
                 state_json=str(row["state_json"]),
-                active=bool(row["active"]),
             )
             if self.store.get_conversation_for_session(watch.session_id) is None:
                 self.store.deactivate_gh_watch(
@@ -250,7 +247,11 @@ class GhWatcher:
                 proc.communicate(), timeout=_GH_TIMEOUT_SECONDS
             )
         except TimeoutError:
-            proc.kill()
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass  # exited in the same instant the timeout fired
+            await proc.wait()
             raise RuntimeError(f"gh {' '.join(args[:3])} timed out")
         if proc.returncode != 0:
             raise RuntimeError(
