@@ -146,7 +146,7 @@ enables the `api` backend (any OpenAI-compatible `/v1` endpoint via
 | `GITHUB_TOKEN` | no | unset | Enables richer GitHub metadata (e.g. PR cards). |
 | `GH_WATCH_ENABLED` | no | `true` | Poll GitHub PRs reported by local sessions (pull links scraped from their replies) and inject changes — check conclusions, merge/close, reviews, comments — back into the session as prompts. Root-only, never admin-settable. |
 | `GH_WATCH_INTERVAL_SECONDS` | no | `180` | Poll interval for the GitHub PR watcher (minimum 30). Root-only, never admin-settable. |
-| `GH_WATCH_BIN` | no | `gh` | GitHub CLI binary used for PR polling; must be authenticated for the watched repos. Root-only because it picks the executable. |
+| `GH_WATCH_BIN` | no | `gh` | GitHub CLI binary used for PR polling; must be gh 2.50+ and authenticated for the watched repos. Root-only because it picks the executable. |
 
 ## Message and media behavior
 

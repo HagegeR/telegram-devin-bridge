@@ -122,7 +122,7 @@ alive, and stops when `status_enum` is not `working`/`resumed`/`resume_requested
 - GitHub PR watcher (`ghwatch.py`): emitted local events are scanned for
   `github.com/<org>/<repo>/pull/<n>` links, each (session, PR) pair is
   recorded in `gh_watches` (deduped, survives restarts), and a background
-  task polls `gh` every `GH_WATCH_INTERVAL_SECONDS` (default 180): three
+  task polls `gh` 2.50+ every `GH_WATCH_INTERVAL_SECONDS` (default 180): three
   calls per watch (`pr checks`, `pr view`, latest `pulls/N/comments`).
   Only meaningful transitions emit — a check newly reaching a terminal
   conclusion, all-checks-done, merge/close/reopen, a new review, new

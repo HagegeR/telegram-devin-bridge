@@ -22,7 +22,8 @@ and deployment update channels.
   retry, and watches for detached/stopped sessions deactivate instead
   of resurrecting them. Merged/closed watches deliver once then
   deactivate. `GH_WATCH_ENABLED`, `GH_WATCH_INTERVAL_SECONDS` and
-  `GH_WATCH_BIN` configure it.
+  `GH_WATCH_BIN` configure it; the binary must be gh 2.50+ authenticated
+  for the watched repositories.
 
 ### Fixed
 
