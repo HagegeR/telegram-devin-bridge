@@ -319,6 +319,8 @@ FAKE_ACP = textwrap.dedent(
                                       "sessionUpdate": "tool_call",
                                       "title": "boundary tool"}}}), flush=True)
                 chunks = ["after tool"]
+            if os.environ.get("FAKE_UPDATE_SPLIT"):
+                chunks = ["Proceed?\\nOPTIONS: Yes | ", "No"]
             print(json.dumps({"jsonrpc": "2.0", "method": "session/update",
                               "params": {"sessionId": sid, "update": {
                                   "sessionUpdate": "agent_thought_chunk",
@@ -355,7 +357,7 @@ FAKE_ACP = textwrap.dedent(
                                       "content": {"type": "text",
                                                   "text": long_line + "\\n"}}}}),
                       flush=True)
-            for chunk in chunks:
+            for chunk_index, chunk in enumerate(chunks):
                 if os.environ.get("FAKE_SLOW") or os.environ.get("FAKE_FENCE"):
                     time.sleep(0.4)
                 print(json.dumps({"jsonrpc": "2.0", "method": "session/update",
@@ -363,6 +365,14 @@ FAKE_ACP = textwrap.dedent(
                                       "sessionUpdate": "agent_message_chunk",
                                       "content": {"type": "text", "text": chunk}}}}),
                       flush=True)
+                if os.environ.get("FAKE_UPDATE_SPLIT") and chunk_index == 0:
+                    print(json.dumps({"jsonrpc": "2.0", "method": "session/update",
+                                      "params": {"sessionId": sid, "update": {
+                                          "sessionUpdate": "tool_call_update",
+                                          "toolCallId": "existing-tool",
+                                          "status": "in_progress",
+                                          "title": "existing tool progress"}}}),
+                          flush=True)
             print(json.dumps({"jsonrpc": "2.0", "id": i,
                               "result": {"stopReason": "end_turn"}}), flush=True)
         elif meth == "session/load":
@@ -814,6 +824,21 @@ async def test_tool_call_boundary_splits_agent_messages(
     await _wait_for(shell_client, session_id, "after tool")
     state = await shell_client.get_session(session_id)
     assert [m.message for m in state.messages] == ["before tool", "after tool"]
+
+
+@pytest.mark.asyncio
+async def test_tool_call_update_does_not_split_unfinished_reply(
+    shell_client: LocalClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # a progress update belongs to an already-running tool — it is not a
+    # new assistant-message boundary, so it must not split an OPTIONS line
+    monkeypatch.setenv("FAKE_UPDATE_SPLIT", "1")
+    session_id, _ = await shell_client.create_session("hello")
+    await _wait_for(shell_client, session_id, "No")
+    state = await shell_client.get_session(session_id)
+    assert [m.message for m in state.messages] == [
+        "Proceed?\nOPTIONS: Yes | No"
+    ]
 
 
 @pytest.mark.asyncio
