@@ -43,7 +43,7 @@ from app.formatting import (
     rich_paragraph,
     split_long_text,
 )
-from app.ghwatch import GhWatcher
+from app.ghwatch import GhWatcher, gh_watch_available
 from app.local import (
     ACP_SESSION_MODES,
     APPROVAL_SKIPPING_MODES,
@@ -220,7 +220,10 @@ class Bridge:
         self.local.on_mode_change = self._on_local_mode_change
         self.local.rate_limit_policy = self._local_rate_limit_policy
         self.telegram = telegram
-        self.ghwatch = GhWatcher(settings, store, self.local, telegram)
+        self.ghwatch = GhWatcher(
+            settings, store, self.local, telegram,
+            lock_for_conversation=self._lock,
+        )
         self.bot_username = settings.bot_username or ""
         self.bot_topics_enabled = False
         self.implicit_topics: dict[tuple[int, int], float] = {}
@@ -310,7 +313,7 @@ class Bridge:
             for request in self.store.list_access_requests("approved")
         }
         self._janitor_task = asyncio.create_task(self._janitor())
-        if self.settings.gh_watch_enabled:
+        if gh_watch_available(self.settings):
             self._gh_watch_task = asyncio.create_task(self.ghwatch.run())
         if not self._worker_tasks:
             self._worker_tasks = [
@@ -1829,7 +1832,7 @@ class Bridge:
                 message,
                 preamble_for_platform(
                     self.store.get_settings(conv_key).platform,
-                    gh_watch_enabled=self.settings.gh_watch_enabled,
+                    gh_watch_enabled=gh_watch_available(self.settings),
                 )
                 + text,
                 title,

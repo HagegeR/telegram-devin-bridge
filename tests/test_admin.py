@@ -461,6 +461,7 @@ async def test_admin_env_never_keys_are_rejected_and_hidden(tmp_path: Path) -> N
         "TRANSCRIPTION_DOCKER_IMAGE",
         "WHISPER_CPP_BIN",
         "WHISPER_CPP_MODEL",
+        "GH_WATCH_BIN",
     ],
 )
 async def test_admin_env_exec_vector_keys_never_settable(

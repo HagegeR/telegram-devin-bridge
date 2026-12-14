@@ -127,7 +127,9 @@ alive, and stops when `status_enum` is not `working`/`resumed`/`resume_requested
   Only meaningful transitions emit — a check newly reaching a terminal
   conclusion, all-checks-done, merge/close/reopen, a new review, new
   issue or inline comments; the first poll of a watch just records the
-  baseline. Each event injects a `[github-watch] …` prompt into the
+  baseline. Check outcomes are counts, not check names, because those
+  names are untrusted metadata being injected into a host agent. Each
+  event injects a `[github-watch] …` prompt into the
   session and then posts the same delta once to the session's topic. A
   live turn receives it as a steer like an operator follow-up; an idle
   session resumes. Injection is part of the observed state: when it
@@ -136,8 +138,10 @@ alive, and stops when `status_enum` is not `working`/`resumed`/`resume_requested
   conversation deactivates instead of resurrecting a detached/stopped
   session; re-mentioning the PR reactivates the row without resetting
   the baseline. Merged/closed watches deliver once then deactivate.
-  Disabled via `GH_WATCH_ENABLED=false`; `GH_WATCH_BIN` overrides the
-  `gh` binary.
+  Disabled via `GH_WATCH_ENABLED=false` or when the configured binary
+  does not exist; `GH_WATCH_BIN` overrides the `gh` binary. The local
+  preamble teaches the park-and-wake handoff only when the watcher can
+  run.
 
 ### Inbound flow (webhook)
 1. Verify secret header (403 otherwise). Parse `update_id`; if already in `processed_updates` return `{accepted:true}`; else insert the marker + the full payload into `pending_updates` atomically, so a restart before dispatch replays it at startup instead of losing an accepted update.

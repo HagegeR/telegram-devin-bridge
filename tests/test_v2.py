@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import sqlite3
+import sys
 import time
 from collections.abc import AsyncIterator, Mapping
 from datetime import UTC, datetime
@@ -67,6 +68,8 @@ def settings(tmp_path: Path, **overrides: object) -> Settings:
         # or the production session workspace
         "devin_local_cli": str(tmp_path / "missing-devin"),
         "devin_local_cwd": str(tmp_path / "local-cwd"),
+        # host CI images may or may not ship gh; tests opt in explicitly
+        "gh_watch_bin": str(tmp_path / "missing-gh"),
     }
     values.update(overrides)
     return Settings(_env_file=None, **values)
@@ -11342,7 +11345,12 @@ async def test_goal_command_creates_session_on_local_chat(tmp_path: Path) -> Non
     store = Store(":memory:")
     store.update_chat_settings("222", platform="local")
     telegram = _FakeTelegram()
-    runtime = Bridge(settings(tmp_path), store, _FakeDevin(), telegram)  # type: ignore[arg-type]
+    runtime = Bridge(  # type: ignore[arg-type]
+        settings(tmp_path, gh_watch_bin=sys.executable),
+        store,
+        _FakeDevin(),
+        telegram,
+    )
     sent: list[tuple[str, str]] = []
     created: list[dict[str, object]] = []
 
@@ -12264,7 +12272,11 @@ async def test_local_attachment_saved_on_host(tmp_path: Path) -> None:
     store.update_chat_settings("222", platform="local")
     telegram = _FakeTelegram()
     runtime = Bridge(  # type: ignore[arg-type]
-        settings(tmp_path, devin_local_cwd=str(tmp_path / "lw")),
+        settings(
+            tmp_path,
+            devin_local_cwd=str(tmp_path / "lw"),
+            gh_watch_bin=sys.executable,
+        ),
         store,
         _FakeDevin(),
         telegram,
@@ -13729,3 +13741,27 @@ async def test_card_in_option_label_only_gets_no_button(tmp_path: Path) -> None:
         if "approval" in btn.get("text", "").lower() and "url" in btn
     ]
     assert any("compact card" in btn.get("text", "") for btn in flat)
+
+
+@pytest.mark.asyncio
+async def test_gh_watch_task_requires_configured_binary(tmp_path: Path) -> None:
+    missing_store = Store(":memory:")
+    missing = Bridge(  # type: ignore[arg-type]
+        settings(tmp_path), missing_store, _FakeDevin(), _FakeTelegram()
+    )
+    await missing.startup()
+    assert missing._gh_watch_task is None
+    await missing.shutdown()
+
+    present_store = Store(":memory:")
+    present = Bridge(  # type: ignore[arg-type]
+        settings(tmp_path, gh_watch_bin=sys.executable),
+        present_store,
+        _FakeDevin(),
+        _FakeTelegram(),
+    )
+    await present.startup()
+    assert present._gh_watch_task is not None
+    assert not present._gh_watch_task.done()
+    await present.shutdown()
+    assert present._gh_watch_task is None

@@ -20,6 +20,7 @@ from app.formatting import (
     rich_text_link,
     topic_name,
 )
+from app.ghwatch import gh_watch_available
 from app.local import (
     APPROVAL_SKIPPING_MODES,
     MODEL_TIER_ICONS,
@@ -1177,7 +1178,7 @@ async def handle_command(
             conversation = await runtime.create_session_for_message(
                 message,
                 preamble_for_platform(
-                    "local", gh_watch_enabled=runtime.settings.gh_watch_enabled
+                    "local", gh_watch_enabled=gh_watch_available(runtime.settings)
                 ),
                 runtime.store.get_setting(f"pending_title:{conv_key}"),
                 last_user_text=forwarded,
@@ -1464,7 +1465,7 @@ async def _playbook(
     )
     preamble = preamble_for_platform(
         runtime.store.get_settings(conv_key).platform,
-        gh_watch_enabled=runtime.settings.gh_watch_enabled,
+        gh_watch_enabled=gh_watch_available(runtime.settings),
     )
     await runtime.create_session_for_message(
         message,

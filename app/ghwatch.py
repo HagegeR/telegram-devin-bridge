@@ -17,8 +17,11 @@ import asyncio
 import json
 import logging
 import re
+import shutil
 import sqlite3
 import time
+from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -39,6 +42,7 @@ _GH_TIMEOUT_SECONDS = 60.0
 # settled PR states that end a watch after one last delivery
 _TERMINAL_STATES = {"MERGED", "CLOSED"}
 _TERMINAL_BUCKETS = {"fail", "cancel"}
+_NO_CHECKS_ERROR = "no checks reported on the '"
 
 # gh pr checks buckets are already coarse (pass/fail/pending/skipping/cancel);
 # state churn inside "pending" (queued -> in_progress) is not an event
@@ -65,14 +69,13 @@ def extract_pr_refs(text: str) -> list[tuple[str, int]]:
 
 
 def _summarize_checks(checks: dict[str, str]) -> str:
-    fails = [name for name, b in checks.items() if b == "fail"]
+    fails = sum(1 for b in checks.values() if b == "fail")
     cancels = sum(1 for b in checks.values() if b == "cancel")
     passes = sum(1 for b in checks.values() if b == "pass")
     skips = sum(1 for b in checks.values() if b == "skipping")
     summary = f"all checks done — {passes} pass, {skips} skipped"
     if fails:
-        shown = ", ".join(fails[:4])
-        summary += f", {len(fails)} failing: {shown}"
+        summary += f", {fails} failing"
     if cancels:
         summary += f", {cancels} cancelled"
     return summary
@@ -93,10 +96,22 @@ def diff_pr_state(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
         )
     new_checks: dict[str, str] = new.get("checks") or {}
     old_checks: dict[str, str] = old.get("checks") or {}
-    for name, bucket in new_checks.items():
-        if bucket in _TERMINAL_BUCKETS and old_checks.get(name) != bucket:
-            verb = "failed" if bucket == "fail" else "cancelled"
-            events.append(f'check "{name}" {verb}')
+    failed = sum(
+        1
+        for name, bucket in new_checks.items()
+        if bucket == "fail" and old_checks.get(name) != bucket
+    )
+    cancelled = sum(
+        1
+        for name, bucket in new_checks.items()
+        if bucket == "cancel" and old_checks.get(name) != bucket
+    )
+    # Check names are attacker-controlled text fed to a host agent; counts
+    # carry the wake-up signal without making them part of the prompt.
+    if failed:
+        events.append(f"{failed} check(s) failed")
+    if cancelled:
+        events.append(f"{cancelled} check(s) cancelled")
     pend_old = sum(1 for b in old_checks.values() if b == "pending")
     pend_new = sum(1 for b in new_checks.values() if b == "pending")
     if pend_old > 0 and pend_new == 0 and new_checks:
@@ -115,6 +130,13 @@ def diff_pr_state(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
     return events
 
 
+def gh_watch_available(settings: Settings) -> bool:
+    """True when polling is configured and the configured executable exists."""
+    return bool(settings.gh_watch_enabled) and shutil.which(
+        settings.gh_watch_bin
+    ) is not None
+
+
 class GhWatcher:
     def __init__(
         self,
@@ -122,10 +144,12 @@ class GhWatcher:
         store: Store,
         local: LocalClient,
         telegram: TelegramClient,
+        lock_for_conversation: Callable[[str], object] | None = None,
     ) -> None:
         self.store = store
         self.local = local
         self.telegram = telegram
+        self.lock_for_conversation = lock_for_conversation
         self.interval = max(30.0, float(settings.gh_watch_interval_seconds))
         self.bin = settings.gh_watch_bin
         # events older than this timestamp were already registered — the
@@ -174,10 +198,17 @@ class GhWatcher:
         self._last_scan = scan_end
 
     async def _poll_watch(self, watch: GhWatch) -> None:
-        checks = await self._gh(
-            "pr", "checks", str(watch.pr),
-            "--repo", watch.repo, "--json", "name,state,bucket",
-        )
+        try:
+            checks = await self._gh(
+                "pr", "checks", str(watch.pr),
+                "--repo", watch.repo, "--json", "name,state,bucket",
+            )
+        except RuntimeError as exc:
+            # gh exits 1 instead of emitting [] when a PR has no check contexts;
+            # that is metadata, while any other nonzero exit is transport/auth
+            if _NO_CHECKS_ERROR not in str(exc):
+                raise
+            checks = []
         view = await self._gh(
             "pr", "view", str(watch.pr),
             "--repo", watch.repo, "--json", "state,reviews,comments",
@@ -216,24 +247,45 @@ class GhWatcher:
         text = (
             f"[github-watch] {watch.repo}#{watch.pr}\n{body}\n{watch.url}"
         )
-        try:
-            await self.local.send_message(watch.session_id, text)
-        except (RuntimeError, OSError) as exc:
-            logger.warning(
-                "gh-watch inject failed for %s: %s", watch.session_id, exc
-            )
-            return False
         conv = self.store.get_conversation_for_session(watch.session_id)
-        if conv is not None:
+        if conv is None:
+            self.store.deactivate_gh_watch(watch.repo, watch.pr, watch.session_id)
+            return False
+        lock_factory = self.lock_for_conversation
+        lock = (
+            nullcontext()
+            if lock_factory is None
+            else lock_factory(conv.conv_key)
+        )
+        async with lock:
+            # /new and /stop take the same conversation lock while detaching;
+            # re-read inside it so a poll that raced them cannot resume the
+            # dormant host session they just suspended
+            conv = self.store.get_conversation_for_session(watch.session_id)
+            if conv is None:
+                self.store.deactivate_gh_watch(
+                    watch.repo, watch.pr, watch.session_id
+                )
+                return False
             try:
-                await self.telegram.send_message(
-                    conv.chat_id, text, thread_id=conv.thread_id
-                )
-            except (httpx.HTTPError, RuntimeError, OSError) as exc:
+                await self.local.send_message(watch.session_id, text)
+            except (RuntimeError, OSError) as exc:
                 logger.warning(
-                    "gh-watch topic post failed for %s: %s",
-                    watch.session_id, exc,
+                    "gh-watch inject failed for %s: %s", watch.session_id, exc
                 )
+                return False
+        # the Telegram round-trip must not hold the conversation lock: once
+        # the injection was accepted a later detach legitimately lost the race,
+        # and a slow API must not block /new or /stop
+        try:
+            await self.telegram.send_message(
+                conv.chat_id, text, thread_id=conv.thread_id
+            )
+        except (httpx.HTTPError, RuntimeError, OSError) as exc:
+            logger.warning(
+                "gh-watch topic post failed for %s: %s",
+                watch.session_id, exc,
+            )
         return True
 
     async def _gh(self, *args: str) -> Any:
