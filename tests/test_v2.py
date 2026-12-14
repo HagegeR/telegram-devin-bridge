@@ -63,6 +63,10 @@ def settings(tmp_path: Path, **overrides: object) -> Settings:
         "devin_settle_seconds": 30,
         "telegram_debounce_seconds": 0,
         "telegram_queue_while_busy": False,
+        # a forgotten unstubbed local backend must never reach the host CLI
+        # or the production session workspace
+        "devin_local_cli": str(tmp_path / "missing-devin"),
+        "devin_local_cwd": str(tmp_path / "local-cwd"),
     }
     values.update(overrides)
     return Settings(_env_file=None, **values)

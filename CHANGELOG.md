@@ -10,6 +10,16 @@ and deployment update channels.
 
 ### Fixed
 
+- **Running the test suite no longer restarts the host bridge or mutates
+  the host Devin CLI**: the self-update flock-fallback test left real
+  service-control and `devin` binaries on its PATH, so on a root OpenRC
+  host its throwaway upgrade could stop/start the production bridge. The
+  test now strips those host binaries and service environment variables,
+  shell-level deploy tests use a harmless CLI unless a specific CLI
+  behavior is under test, and bridge tests default to an isolated local
+  CLI path/workspace so queued-turn shutdown paths cannot spawn the real
+  `devin acp`.
+
 - **Local progress messages keep their cloud-style boundaries**: ACP v1
   streams text without message ids, so the bridge previously fused
   separate assistant updates around tool calls into one wall of text.
