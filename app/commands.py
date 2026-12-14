@@ -20,7 +20,6 @@ from app.formatting import (
     rich_text_link,
     topic_name,
 )
-from app.ghwatch import gh_watch_available
 from app.local import (
     APPROVAL_SKIPPING_MODES,
     MODEL_TIER_ICONS,
@@ -176,6 +175,8 @@ class CommandRuntime(Protocol):
     async def detach_conversation(self, conversation: Conversation) -> None: ...
 
     def clear_queued_turns(self, conv_key: str) -> None: ...
+
+    def gh_watch_running(self) -> bool: ...
 
     def crawl_sites(self) -> set[str]: ...
 
@@ -1178,7 +1179,7 @@ async def handle_command(
             conversation = await runtime.create_session_for_message(
                 message,
                 preamble_for_platform(
-                    "local", gh_watch_enabled=gh_watch_available(runtime.settings)
+                    "local", gh_watch_enabled=runtime.gh_watch_running()
                 ),
                 runtime.store.get_setting(f"pending_title:{conv_key}"),
                 last_user_text=forwarded,
@@ -1465,7 +1466,7 @@ async def _playbook(
     )
     preamble = preamble_for_platform(
         runtime.store.get_settings(conv_key).platform,
-        gh_watch_enabled=gh_watch_available(runtime.settings),
+        gh_watch_enabled=runtime.gh_watch_running(),
     )
     await runtime.create_session_for_message(
         message,

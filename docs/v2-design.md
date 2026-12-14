@@ -144,8 +144,8 @@ alive, and stops when `status_enum` is not `working`/`resumed`/`resume_requested
   the baseline. Merged/closed watches deliver once then deactivate.
   Disabled via `GH_WATCH_ENABLED=false` or when the configured binary
   does not exist; `GH_WATCH_BIN` overrides the `gh` binary. The local
-  preamble teaches the park-and-wake handoff only when the watcher can
-  run.
+  preamble teaches the park-and-wake handoff only while the watcher task
+  runs.
 
 ### Inbound flow (webhook)
 1. Verify secret header (403 otherwise). Parse `update_id`; if already in `processed_updates` return `{accepted:true}`; else insert the marker + the full payload into `pending_updates` atomically, so a restart before dispatch replays it at startup instead of losing an accepted update.

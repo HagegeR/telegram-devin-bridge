@@ -1832,7 +1832,7 @@ class Bridge:
                 message,
                 preamble_for_platform(
                     self.store.get_settings(conv_key).platform,
-                    gh_watch_enabled=gh_watch_available(self.settings),
+                    gh_watch_enabled=self.gh_watch_running(),
                 )
                 + text,
                 title,
@@ -2776,6 +2776,9 @@ class Bridge:
             conversation.conv_key,
             conversation.session_id,
         )
+
+    def gh_watch_running(self) -> bool:
+        return self._gh_watch_task is not None and not self._gh_watch_task.done()
 
     async def stop_conversation(self, conversation: Conversation) -> None:
         task = self.watchers.pop(conversation.session_id, None)

@@ -11358,6 +11358,7 @@ async def test_goal_command_creates_session_on_local_chat(tmp_path: Path) -> Non
         sent.append((session_id, text))
 
     runtime.local.send_message = fake_send  # type: ignore[method-assign]
+    await runtime.startup()
 
     async def fake_create(
         message_obj: object, prompt: str, title: object, **kw: object
@@ -11386,6 +11387,52 @@ async def test_goal_command_creates_session_on_local_chat(tmp_path: Path) -> Non
     assert created[0]["suppress_prompt"] is True
     assert sent == [("local:new1", "/goal ship it")]
     assert telegram.reactions[-1] == "👀"
+    await runtime.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_goal_preamble_follows_running_gh_watcher(tmp_path: Path) -> None:
+    # installing gh after startup must not make a new prompt promise wakeups
+    # from a watcher task that was never launched
+    store = Store(":memory:")
+    store.update_chat_settings("222", platform="local")
+    telegram = _FakeTelegram()
+    runtime = Bridge(  # type: ignore[arg-type]
+        settings(tmp_path), store, _FakeDevin(), telegram
+    )
+    await runtime.startup()
+    runtime.settings.gh_watch_bin = sys.executable
+    created: list[dict[str, object]] = []
+
+    async def fake_send(session_id: str, text: str) -> None:
+        return None
+
+    runtime.local.send_message = fake_send  # type: ignore[method-assign]
+
+    async def fake_create(
+        message_obj: object, prompt: str, title: object, **kw: object
+    ) -> object:
+        created.append({"prompt": prompt, **kw})
+        store.save_conversation(
+            conv_key="222",
+            chat_id=222,
+            thread_id=None,
+            session_id="local:new1",
+            session_url="local",
+            title="t",
+        )
+        return store.get_conversation("222")
+
+    async def noop_watcher(
+        conversation: object, *, trigger_message_id: int | None = None
+    ) -> None:
+        return None
+
+    runtime.create_session_for_message = fake_create  # type: ignore[method-assign]
+    runtime.start_watcher = noop_watcher  # type: ignore[method-assign]
+    await handle_command(runtime, message("/goal ship it"), "/goal ship it")
+
+    assert "[github-watch]" not in str(created[0]["prompt"])
     await runtime.shutdown()
 
 
@@ -12290,6 +12337,7 @@ async def test_local_attachment_saved_on_host(tmp_path: Path) -> None:
         return "local:s1", "local"
 
     runtime.local.create_session = fake_create  # type: ignore[method-assign]
+    await runtime.startup()
     photo = message("look")
     photo.pop("text")
     photo["photo"] = [{"file_id": "file-1", "width": 1, "height": 1}]

@@ -18,7 +18,7 @@ and deployment update channels.
   post once to the session's topic and inject a `[github-watch]` prompt
   into the session, so an agent can end its turn while waiting on GitHub
   instead of polling CI inside the turn; the local session preamble
-  teaches that handoff only when the configured `gh` binary exists.
+  teaches that handoff only while the watcher task runs.
   Injection admission failures keep their prior state and retry, and
   watches for detached/stopped sessions deactivate instead of
   resurrecting them. Check events use counts rather than
