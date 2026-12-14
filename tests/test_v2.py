@@ -13813,3 +13813,27 @@ async def test_gh_watch_task_requires_configured_binary(tmp_path: Path) -> None:
     assert not present._gh_watch_task.done()
     await present.shutdown()
     assert present._gh_watch_task is None
+
+
+@pytest.mark.asyncio
+async def test_gh_watch_starts_after_interrupted_prompt_replay(
+    tmp_path: Path,
+) -> None:
+    store = Store(":memory:")
+    runtime = Bridge(  # type: ignore[arg-type]
+        settings(tmp_path, gh_watch_bin=sys.executable),
+        store,
+        _FakeDevin(),
+        _FakeTelegram(),
+    )
+    seen: list[asyncio.Task[None] | None] = []
+
+    async def fake_replay() -> None:
+        seen.append(runtime._gh_watch_task)
+
+    runtime._replay_interrupted_turns = fake_replay  # type: ignore[method-assign]
+    await runtime.startup()
+
+    assert seen == [None]
+    assert runtime._gh_watch_task is not None
+    await runtime.shutdown()

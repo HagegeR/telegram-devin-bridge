@@ -313,8 +313,6 @@ class Bridge:
             for request in self.store.list_access_requests("approved")
         }
         self._janitor_task = asyncio.create_task(self._janitor())
-        if gh_watch_available(self.settings):
-            self._gh_watch_task = asyncio.create_task(self.ghwatch.run())
         if not self._worker_tasks:
             self._worker_tasks = [
                 asyncio.create_task(self._update_worker())
@@ -340,6 +338,10 @@ class Bridge:
         # burning their session/load deadline
         await self._replay_interrupted_turns()
         await self._resume_watchers()
+        # Owed user prompts must win the resume race: a github-watch prompt
+        # before this point would replace their durable replay marker
+        if gh_watch_available(self.settings):
+            self._gh_watch_task = asyncio.create_task(self.ghwatch.run())
         self._sync_bridge_busy_marker()
         if not await self._announce_update():
             task = asyncio.create_task(self._retry_announce_update())

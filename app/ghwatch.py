@@ -23,6 +23,7 @@ import time
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -41,7 +42,6 @@ _PR_RE = re.compile(
 _GH_TIMEOUT_SECONDS = 60.0
 # settled PR states that end a watch after one last delivery
 _TERMINAL_STATES = {"MERGED", "CLOSED"}
-_TERMINAL_BUCKETS = {"fail", "cancel"}
 _NO_CHECKS_ERROR = "no checks reported on the '"
 
 # gh pr checks buckets are already coarse (pass/fail/pending/skipping/cancel);
@@ -52,6 +52,7 @@ class GhWatch:
     pr: int
     session_id: str
     state_json: str
+    created_at: float = 0.0
 
     @property
     def url(self) -> str:
@@ -68,11 +69,62 @@ def extract_pr_refs(text: str) -> list[tuple[str, int]]:
     return out
 
 
-def _summarize_checks(checks: dict[str, str]) -> str:
-    fails = sum(1 for b in checks.values() if b == "fail")
-    cancels = sum(1 for b in checks.values() if b == "cancel")
-    passes = sum(1 for b in checks.values() if b == "pass")
-    skips = sum(1 for b in checks.values() if b == "skipping")
+def _iso_epoch(value: object) -> float | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return datetime.fromisoformat(value).timestamp()
+    except ValueError:
+        return None
+
+
+def _check_key(check: dict[str, Any]) -> str:
+    name = str(check.get("name") or "")
+    workflow = str(check.get("workflow") or "")
+    event = str(check.get("event") or "")
+    if not workflow and not event:
+        return name
+    return json.dumps(
+        [name, workflow, event], separators=(",", ":"), ensure_ascii=False
+    )
+
+
+def _check_snapshot(check: dict[str, Any]) -> dict[str, object]:
+    return {
+        "b": check.get("bucket"),
+        "l": check.get("link"),
+        "s": check.get("startedAt"),
+        "c": check.get("completedAt"),
+        "ce": _iso_epoch(check.get("completedAt")),
+    }
+
+
+def _bucket(value: object) -> str:
+    if isinstance(value, dict):
+        return str(value.get("b") or "")
+    return str(value or "")
+
+
+def _run_token(value: object) -> tuple[object, object, object]:
+    if isinstance(value, dict):
+        return (value.get("l"), value.get("s"), value.get("c"))
+    return (None, None, None)
+
+
+def _completed_after(value: object, since: float | None) -> bool:
+    if since is None:
+        return True
+    if not isinstance(value, dict):
+        return False
+    completed = value.get("ce")
+    return isinstance(completed, (int, float)) and completed >= since
+
+
+def _summarize_checks(checks: dict[str, object]) -> str:
+    fails = sum(1 for b in checks.values() if _bucket(b) == "fail")
+    cancels = sum(1 for b in checks.values() if _bucket(b) == "cancel")
+    passes = sum(1 for b in checks.values() if _bucket(b) == "pass")
+    skips = sum(1 for b in checks.values() if _bucket(b) == "skipping")
     summary = f"all checks done — {passes} pass, {skips} skipped"
     if fails:
         summary += f", {fails} failing"
@@ -81,12 +133,23 @@ def _summarize_checks(checks: dict[str, str]) -> str:
     return summary
 
 
-def diff_pr_state(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
-    """Event lines for meaningful transitions only; [] on baseline (old={})."""
-    if not old:
+def diff_pr_state(
+    old: dict[str, Any],
+    new: dict[str, Any],
+    *,
+    watch_since: float | None = None,
+) -> list[str]:
+    """Event lines for meaningful transitions.
+
+    The first snapshot stays quiet for pre-existing PR state, reviews and
+    comments. Check outcomes are different: a run that completed after the
+    watch was registered is news even when its pending phase was never seen.
+    """
+    baseline = not old
+    if baseline and watch_since is None:
         return []
     events: list[str] = []
-    if old.get("state") != new.get("state"):
+    if not baseline and old.get("state") != new.get("state"):
         events.append(
             {
                 "MERGED": "PR merged",
@@ -94,28 +157,60 @@ def diff_pr_state(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
                 "OPEN": "PR reopened",
             }.get(str(new.get("state")), f"PR state: {new.get('state')}")
         )
-    new_checks: dict[str, str] = new.get("checks") or {}
-    old_checks: dict[str, str] = old.get("checks") or {}
-    failed = sum(
-        1
-        for name, bucket in new_checks.items()
-        if bucket == "fail" and old_checks.get(name) != bucket
+    new_checks: dict[str, object] = new.get("checks") or {}
+    old_checks: dict[str, object] = old.get("checks") or {}
+    head_changed = bool(
+        not baseline
+        and old.get("head")
+        and new.get("head")
+        and old.get("head") != new.get("head")
     )
-    cancelled = sum(
-        1
-        for name, bucket in new_checks.items()
-        if bucket == "cancel" and old_checks.get(name) != bucket
-    )
+
+    def terminal_count(bucket: str) -> int:
+        count = 0
+        for key, new_value in new_checks.items():
+            if _bucket(new_value) != bucket:
+                continue
+            if baseline:
+                count += int(_completed_after(new_value, watch_since))
+                continue
+            old_value = old_checks.get(key)
+            if (
+                _bucket(old_value) != bucket
+                or _run_token(old_value) != _run_token(new_value)
+                or head_changed
+            ):
+                count += 1
+        return count
+
+    failed = terminal_count("fail")
+    cancelled = terminal_count("cancel")
     # Check names are attacker-controlled text fed to a host agent; counts
     # carry the wake-up signal without making them part of the prompt.
     if failed:
         events.append(f"{failed} check(s) failed")
     if cancelled:
         events.append(f"{cancelled} check(s) cancelled")
-    pend_old = sum(1 for b in old_checks.values() if b == "pending")
-    pend_new = sum(1 for b in new_checks.values() if b == "pending")
-    if pend_old > 0 and pend_new == 0 and new_checks:
-        events.append(_summarize_checks(new_checks))
+    pend_old = sum(1 for b in old_checks.values() if _bucket(b) == "pending")
+    pend_new = sum(1 for b in new_checks.values() if _bucket(b) == "pending")
+    run_changed = any(
+        key not in old_checks
+        or _run_token(old_checks[key]) != _run_token(new_value)
+        for key, new_value in new_checks.items()
+    )
+    complete = bool(new_checks) and pend_new == 0
+    if complete:
+        if baseline:
+            emit_summary = any(
+                _completed_after(value, watch_since)
+                for value in new_checks.values()
+            )
+        else:
+            emit_summary = pend_old > 0 or run_changed or head_changed
+        if emit_summary:
+            events.append(_summarize_checks(new_checks))
+    if baseline:
+        return events
     new_reviews = new.get("reviews") or []
     old_reviews = old.get("reviews") or []
     for review in new_reviews[len(old_reviews) :]:
@@ -174,6 +269,7 @@ class GhWatcher:
                 pr=int(row["pr"]),
                 session_id=str(row["session_id"]),
                 state_json=str(row["state_json"]),
+                created_at=float(row.get("created_at") or 0.0),
             )
             if self.store.get_conversation_for_session(watch.session_id) is None:
                 self.store.deactivate_gh_watch(
@@ -201,7 +297,9 @@ class GhWatcher:
         try:
             checks = await self._gh(
                 "pr", "checks", str(watch.pr),
-                "--repo", watch.repo, "--json", "name,state,bucket",
+                "--repo", f"github.com/{watch.repo}",
+                "--json",
+                "name,state,bucket,workflow,event,link,startedAt,completedAt",
             )
         except RuntimeError as exc:
             # gh exits 1 instead of emitting [] when a PR has no check contexts;
@@ -211,16 +309,20 @@ class GhWatcher:
             checks = []
         view = await self._gh(
             "pr", "view", str(watch.pr),
-            "--repo", watch.repo, "--json", "state,reviews,comments",
+            "--repo", f"github.com/{watch.repo}",
+            "--json", "state,reviews,comments,headRefOid",
         )
         review_comments = await self._gh(
-            "api",
+            "api", "--hostname", "github.com",
             f"repos/{watch.repo}/pulls/{watch.pr}/comments"
             "?sort=created&direction=desc&per_page=1",
         )
         new_state = {
             "state": view.get("state"),
-            "checks": {c["name"]: c.get("bucket") for c in checks or []},
+            "head": view.get("headRefOid"),
+            "checks": {
+                _check_key(c): _check_snapshot(c) for c in checks or []
+            },
             "reviews": [
                 {"a": (r.get("author") or {}).get("login", "?"),
                  "s": r.get("state", "?")}
@@ -230,7 +332,9 @@ class GhWatcher:
             "rc_id": (review_comments or [{}])[0].get("id"),
         }
         old_state: dict[str, Any] = json.loads(watch.state_json or "{}")
-        events = diff_pr_state(old_state, new_state)
+        events = diff_pr_state(
+            old_state, new_state, watch_since=watch.created_at
+        )
         if events and not await self._deliver(watch, events):
             return
         settled = new_state["state"] in _TERMINAL_STATES
@@ -279,7 +383,12 @@ class GhWatcher:
         # and a slow API must not block /new or /stop
         try:
             await self.telegram.send_message(
-                conv.chat_id, text, thread_id=conv.thread_id
+                conv.chat_id,
+                text,
+                thread_id=conv.thread_id,
+                disable_notification=self.store.get_settings(
+                    conv.conv_key
+                ).silent,
             )
         except (httpx.HTTPError, RuntimeError, OSError) as exc:
             logger.warning(

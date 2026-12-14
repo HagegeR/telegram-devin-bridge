@@ -113,6 +113,76 @@ def test_diff_omits_untrusted_check_names() -> None:
     assert all(hostile not in event for event in events)
 
 
+def _check(
+    bucket: str, *, link: str = "run-1", completed: float = 200.0
+) -> dict[str, object]:
+    return {
+        "b": bucket,
+        "l": link,
+        "s": f"start-{link}",
+        "c": f"end-{link}",
+        "ce": completed,
+    }
+
+
+def test_diff_completed_check_added_after_empty_snapshot() -> None:
+    old = {"state": "OPEN", "checks": {}}
+    new = {"state": "OPEN", "checks": {"build": _check("pass")}}
+    assert diff_pr_state(old, new) == [
+        "all checks done — 1 pass, 0 skipped"
+    ]
+
+
+def test_diff_rerun_completion_with_same_bucket() -> None:
+    old = {
+        "state": "OPEN",
+        "checks": {"build": _check("pass", link="run-1", completed=100)},
+    }
+    new = {
+        "state": "OPEN",
+        "checks": {"build": _check("pass", link="run-2", completed=200)},
+    }
+    assert diff_pr_state(old, new) == [
+        "all checks done — 1 pass, 0 skipped"
+    ]
+
+
+def test_diff_new_head_completion_without_new_check_identity() -> None:
+    old = {
+        "state": "OPEN",
+        "head": "aaa",
+        "checks": {"external": _check("pass", link="same-url", completed=100)},
+    }
+    new = {
+        "state": "OPEN",
+        "head": "bbb",
+        "checks": {"external": _check("pass", link="same-url", completed=100)},
+    }
+    assert diff_pr_state(old, new) == [
+        "all checks done — 1 pass, 0 skipped"
+    ]
+    assert diff_pr_state(new, new) == []
+
+
+def test_diff_initial_completion_after_watch_emits() -> None:
+    new = {
+        "state": "OPEN",
+        "checks": {"build": _check("fail", completed=150)},
+    }
+    assert diff_pr_state({}, new, watch_since=100) == [
+        "1 check(s) failed",
+        "all checks done — 0 pass, 0 skipped, 1 failing",
+    ]
+
+
+def test_diff_initial_completion_before_watch_stays_quiet() -> None:
+    new = {
+        "state": "OPEN",
+        "checks": {"build": _check("pass", completed=50)},
+    }
+    assert diff_pr_state({}, new, watch_since=100) == []
+
+
 def test_gh_watch_available_requires_executable() -> None:
     settings = _Settings()
     settings.gh_watch_bin = "/definitely/missing/gh"
@@ -177,6 +247,7 @@ class _Store:
         self.rows: dict[tuple[str, int, str], dict] = {}
         self.events: list[tuple[str, str]] = []
         self.conversations: dict[str, object] = {}
+        self.silent = False
 
     def list_local_events_since(self, since: float, before=None):
         if getattr(self, "fail_scan", False):
@@ -211,6 +282,9 @@ class _Store:
     def get_conversation_for_session(self, session_id: str):
         return self.conversations.get(session_id)
 
+    def get_settings(self, conv_key: str):
+        return SimpleNamespace(silent=self.silent)
+
 
 class _Settings:
     gh_watch_enabled = True
@@ -232,11 +306,13 @@ class _Local:
 class _Telegram:
     def __init__(self) -> None:
         self.sent: list[tuple[int, str, int | None]] = []
+        self.kwargs: list[dict[str, object]] = []
 
     async def send_message(
-        self, chat_id: int, text: str, *, thread_id: int | None = None
+        self, chat_id: int, text: str, *, thread_id: int | None = None, **kwargs
     ) -> None:
         self.sent.append((chat_id, text, thread_id))
+        self.kwargs.append(kwargs)
 
 
 def _watcher_store(store: _Store) -> _Store:
@@ -339,7 +415,7 @@ async def test_failed_injection_keeps_state_for_retry(
     await watcher._cycle()
     assert len(local.sent) == 1
     assert len(telegram.sent) == 1
-    assert json.loads(store.rows[key]["state_json"])["checks"] == {"build": "fail"}
+    assert json.loads(store.rows[key]["state_json"])["checks"]["build"]["b"] == "fail"
 
 
 @pytest.mark.asyncio
@@ -504,6 +580,104 @@ async def test_detached_during_delivery_lock_does_not_restart_session(
 
     assert local.sent == []
     assert store.rows[key]["active"] is False
+
+
+@pytest.mark.asyncio
+async def test_same_named_checks_remain_distinct_in_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _watcher_store(_Store())
+    store.events = [
+        ("local:sess-1", "PR opened: https://github.com/o/r/pull/5")
+    ]
+    watcher = GhWatcher(_Settings(), store, _Local(), _Telegram())
+
+    async def fake_gh(*args: str):
+        if args[0:2] == ("pr", "checks"):
+            return [
+                {
+                    "name": "build", "state": "FAILURE", "bucket": "fail",
+                    "workflow": "package", "event": "pull_request",
+                },
+                {
+                    "name": "build", "state": "SUCCESS", "bucket": "pass",
+                    "workflow": "docs", "event": "pull_request",
+                },
+            ]
+        if args[0:2] == ("pr", "view"):
+            return {"state": "OPEN", "reviews": [], "comments": []}
+        return []
+
+    monkeypatch.setattr(watcher, "_gh", fake_gh)
+    await watcher._cycle()
+
+    checks = json.loads(
+        store.rows[("o/r", 5, "local:sess-1")]["state_json"]
+    )["checks"]
+    assert len(checks) == 2
+    assert {value["b"] for value in checks.values()} == {"fail", "pass"}
+
+
+@pytest.mark.asyncio
+async def test_poll_targets_public_github_even_with_enterprise_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _watcher_store(_Store())
+    key = ("o/r", 5, "local:sess-1")
+    store.rows[key] = {
+        "repo": "o/r", "pr": 5, "session_id": "local:sess-1",
+        "state_json": json.dumps({"state": "OPEN", "checks": {}}),
+        "active": True,
+    }
+    watcher = GhWatcher(_Settings(), store, _Local(), _Telegram())
+    calls: list[tuple[str, ...]] = []
+
+    async def fake_gh(*args: str):
+        calls.append(args)
+        if args[0:2] == ("pr", "checks"):
+            return []
+        if args[0:2] == ("pr", "view"):
+            return {"state": "OPEN", "reviews": [], "comments": []}
+        return []
+
+    monkeypatch.setattr(watcher, "_gh", fake_gh)
+    monkeypatch.setenv("GH_HOST", "github.company.example")
+    await watcher._cycle()
+
+    repo_args = [
+        args[args.index("--repo") + 1] for args in calls if "--repo" in args
+    ]
+    assert repo_args == ["github.com/o/r", "github.com/o/r"]
+    api_call = next(args for args in calls if args[0] == "api")
+    assert api_call[1:3] == ("--hostname", "github.com")
+
+
+@pytest.mark.asyncio
+async def test_topic_delivery_honors_silent_chat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _watcher_store(_Store())
+    store.silent = True
+    key = ("o/r", 5, "local:sess-1")
+    store.rows[key] = {
+        "repo": "o/r", "pr": 5, "session_id": "local:sess-1",
+        "state_json": json.dumps({"state": "OPEN", "checks": {"build": "pending"}}),
+        "active": True,
+    }
+    telegram = _Telegram()
+    watcher = GhWatcher(_Settings(), store, _Local(), telegram)
+
+    async def fake_gh(*args: str):
+        if args[0:2] == ("pr", "checks"):
+            return [{"name": "build", "state": "FAILURE", "bucket": "fail"}]
+        if args[0:2] == ("pr", "view"):
+            return {"state": "OPEN", "reviews": [], "comments": []}
+        return []
+
+    monkeypatch.setattr(watcher, "_gh", fake_gh)
+    await watcher._cycle()
+
+    assert telegram.kwargs[0]["disable_notification"] is True
 
 
 def _gh_script(tmp_path, body: str) -> str:

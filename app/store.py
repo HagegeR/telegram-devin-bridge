@@ -1329,7 +1329,7 @@ class Store:
     def list_gh_watches(self) -> list[dict[str, object]]:
         with self.lock:
             rows = self.connection.execute(
-                "SELECT repo, pr, session_id, state_json, active"
+                "SELECT repo, pr, session_id, state_json, active, created_at"
                 " FROM gh_watches WHERE active = 1"
             ).fetchall()
         return [
@@ -1339,6 +1339,7 @@ class Store:
                 "session_id": str(r[2]),
                 "state_json": str(r[3]),
                 "active": bool(r[4]),
+                "created_at": float(r[5]),
             }
             for r in rows
         ]
