@@ -304,6 +304,21 @@ FAKE_ACP = textwrap.dedent(
             if os.environ.get("FAKE_JUNK_LINES"):
                 # a valid JSON-RPC line larger than the old 64KB limit
                 chunks.append("big:" + "Z" * 200_000)
+            if os.environ.get("FAKE_BOUNDARY"):
+                for piece in ("before ", "tool"):
+                    print(json.dumps({"jsonrpc": "2.0",
+                                      "method": "session/update",
+                                      "params": {"sessionId": sid,
+                                                 "update": {
+                                          "sessionUpdate": "agent_message_chunk",
+                                          "content": {"type": "text",
+                                                      "text": piece}}}}),
+                          flush=True)
+                print(json.dumps({"jsonrpc": "2.0", "method": "session/update",
+                                  "params": {"sessionId": sid, "update": {
+                                      "sessionUpdate": "tool_call",
+                                      "title": "boundary tool"}}}), flush=True)
+                chunks = ["after tool"]
             print(json.dumps({"jsonrpc": "2.0", "method": "session/update",
                               "params": {"sessionId": sid, "update": {
                                   "sessionUpdate": "agent_thought_chunk",
@@ -788,6 +803,20 @@ async def test_partial_replies_stream_mid_turn(
 
 
 @pytest.mark.asyncio
+async def test_tool_call_boundary_splits_agent_messages(
+    shell_client: LocalClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ACP v1 has no message id, but a tool call can only start after the
+    # preceding assistant message is complete. Emitting it as one event
+    # keeps local progress messages as separate as their cloud counterparts.
+    monkeypatch.setenv("FAKE_BOUNDARY", "1")
+    session_id, _ = await shell_client.create_session("hello")
+    await _wait_for(shell_client, session_id, "after tool")
+    state = await shell_client.get_session(session_id)
+    assert [m.message for m in state.messages] == ["before tool", "after tool"]
+
+
+@pytest.mark.asyncio
 async def test_partial_replies_defer_unclosed_fences(
     shell_client: LocalClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -802,6 +831,20 @@ async def test_partial_replies_defer_unclosed_fences(
     assert messages[0] == "intro para"
     assert len(messages) == 2
     assert "```python" in messages[1] and "done" in messages[1]
+
+
+@pytest.mark.asyncio
+async def test_tool_boundary_does_not_leak_suppressed_turn(
+    shell_client: LocalClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # hidden login/preamble turns use the same ACP stream — a semantic
+    # flush must discard their output, not emit it early
+    monkeypatch.setenv("FAKE_BOUNDARY", "1")
+    session_id, _ = await shell_client.create_session(
+        "the preamble", suppress_first=True
+    )
+    state = await shell_client.get_session(session_id)
+    assert state.messages == []
 
 
 @pytest.mark.asyncio

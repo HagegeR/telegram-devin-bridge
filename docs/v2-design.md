@@ -168,7 +168,11 @@ Loop every `DEVIN_POLL_SECONDS` (default 3):
     backend** (`app/local.py`): each session is a `devin acp` subprocess on
     the bridge host speaking ACP JSON-RPC over stdio (`initialize` +
     `session/new`, prompts via `session/prompt`, replies collected from
-    `agent_message_chunk` updates; buffered chunks are flushed into the
+    `agent_message_chunk` updates; buffered chunks are drained as one
+    event when a `tool_call`/`tool_call_update` boundary shows the
+    preceding assistant message is complete (ACP v1 exposes no message
+    id; hidden login/preamble turns discard at the same boundary), and
+    are otherwise flushed into the
     topic every ~20s mid-turn (paragraph-complete chunks only — emission
     waits for a blank line or the buffered text to exceed 3072 chars, the
     trailing partial paragraph stays buffered, and a flush inside an
