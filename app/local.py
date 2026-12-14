@@ -2325,6 +2325,15 @@ class LocalClient:
                         sess.activity = line
             return
         if kind in {"tool_call", "tool_call_update"}:
+            # ACP v1 chunks carry no message id, but text already buffered
+            # when a new tool starts belongs to the assistant message that
+            # just ended. Updates to an existing tool are progress, not a
+            # boundary — draining there can split an unfinished OPTIONS line.
+            if kind == "tool_call":
+                if sess.suppressed_inflight:
+                    sess.buffer.clear()
+                else:
+                    self._drain_buffer(sess)
             # rawInput.command holds the full command ("rtk --version")
             # while title is just "Ran rtk" — prefer the real command
             raw = update.get("rawInput")

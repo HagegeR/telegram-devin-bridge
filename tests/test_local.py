@@ -304,6 +304,23 @@ FAKE_ACP = textwrap.dedent(
             if os.environ.get("FAKE_JUNK_LINES"):
                 # a valid JSON-RPC line larger than the old 64KB limit
                 chunks.append("big:" + "Z" * 200_000)
+            if os.environ.get("FAKE_BOUNDARY"):
+                for piece in ("before ", "tool"):
+                    print(json.dumps({"jsonrpc": "2.0",
+                                      "method": "session/update",
+                                      "params": {"sessionId": sid,
+                                                 "update": {
+                                          "sessionUpdate": "agent_message_chunk",
+                                          "content": {"type": "text",
+                                                      "text": piece}}}}),
+                          flush=True)
+                print(json.dumps({"jsonrpc": "2.0", "method": "session/update",
+                                  "params": {"sessionId": sid, "update": {
+                                      "sessionUpdate": "tool_call",
+                                      "title": "boundary tool"}}}), flush=True)
+                chunks = ["after tool"]
+            if os.environ.get("FAKE_UPDATE_SPLIT"):
+                chunks = ["Proceed?\\nOPTIONS: Yes | ", "No"]
             print(json.dumps({"jsonrpc": "2.0", "method": "session/update",
                               "params": {"sessionId": sid, "update": {
                                   "sessionUpdate": "agent_thought_chunk",
@@ -340,7 +357,7 @@ FAKE_ACP = textwrap.dedent(
                                       "content": {"type": "text",
                                                   "text": long_line + "\\n"}}}}),
                       flush=True)
-            for chunk in chunks:
+            for chunk_index, chunk in enumerate(chunks):
                 if os.environ.get("FAKE_SLOW") or os.environ.get("FAKE_FENCE"):
                     time.sleep(0.4)
                 print(json.dumps({"jsonrpc": "2.0", "method": "session/update",
@@ -348,6 +365,14 @@ FAKE_ACP = textwrap.dedent(
                                       "sessionUpdate": "agent_message_chunk",
                                       "content": {"type": "text", "text": chunk}}}}),
                       flush=True)
+                if os.environ.get("FAKE_UPDATE_SPLIT") and chunk_index == 0:
+                    print(json.dumps({"jsonrpc": "2.0", "method": "session/update",
+                                      "params": {"sessionId": sid, "update": {
+                                          "sessionUpdate": "tool_call_update",
+                                          "toolCallId": "existing-tool",
+                                          "status": "in_progress",
+                                          "title": "existing tool progress"}}}),
+                          flush=True)
             print(json.dumps({"jsonrpc": "2.0", "id": i,
                               "result": {"stopReason": "end_turn"}}), flush=True)
         elif meth == "session/load":
@@ -788,6 +813,35 @@ async def test_partial_replies_stream_mid_turn(
 
 
 @pytest.mark.asyncio
+async def test_tool_call_boundary_splits_agent_messages(
+    shell_client: LocalClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ACP v1 has no message id, but a tool call can only start after the
+    # preceding assistant message is complete. Emitting it as one event
+    # keeps local progress messages as separate as their cloud counterparts.
+    monkeypatch.setenv("FAKE_BOUNDARY", "1")
+    session_id, _ = await shell_client.create_session("hello")
+    await _wait_for(shell_client, session_id, "after tool")
+    state = await shell_client.get_session(session_id)
+    assert [m.message for m in state.messages] == ["before tool", "after tool"]
+
+
+@pytest.mark.asyncio
+async def test_tool_call_update_does_not_split_unfinished_reply(
+    shell_client: LocalClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # a progress update belongs to an already-running tool — it is not a
+    # new assistant-message boundary, so it must not split an OPTIONS line
+    monkeypatch.setenv("FAKE_UPDATE_SPLIT", "1")
+    session_id, _ = await shell_client.create_session("hello")
+    await _wait_for(shell_client, session_id, "No")
+    state = await shell_client.get_session(session_id)
+    assert [m.message for m in state.messages] == [
+        "Proceed?\nOPTIONS: Yes | No"
+    ]
+
+
+@pytest.mark.asyncio
 async def test_partial_replies_defer_unclosed_fences(
     shell_client: LocalClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -802,6 +856,20 @@ async def test_partial_replies_defer_unclosed_fences(
     assert messages[0] == "intro para"
     assert len(messages) == 2
     assert "```python" in messages[1] and "done" in messages[1]
+
+
+@pytest.mark.asyncio
+async def test_tool_boundary_does_not_leak_suppressed_turn(
+    shell_client: LocalClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # hidden login/preamble turns use the same ACP stream — a semantic
+    # flush must discard their output, not emit it early
+    monkeypatch.setenv("FAKE_BOUNDARY", "1")
+    session_id, _ = await shell_client.create_session(
+        "the preamble", suppress_first=True
+    )
+    state = await shell_client.get_session(session_id)
+    assert state.messages == []
 
 
 @pytest.mark.asyncio

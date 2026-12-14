@@ -8,6 +8,15 @@ and deployment update channels.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Local progress messages keep their cloud-style boundaries**: ACP v1
+  streams text without message ids, so the bridge previously fused
+  separate assistant updates around tool calls into one wall of text.
+  Text already buffered when a tool boundary arrives is now emitted as
+  its own event, matching the cloud-shaped reply stream; hidden
+  login/preamble turns still discard their output instead of leaking it.
+
 ## [v3.4.0] - 2026-12-08
 
 ### Added
