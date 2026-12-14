@@ -132,9 +132,13 @@ alive, and stops when `status_enum` is not `working`/`resumed`/`resume_requested
   event injects a `[github-watch] …` prompt into the
   session and then posts the same delta once to the session's topic. A
   live turn receives it as a steer like an operator follow-up; an idle
-  session resumes. Injection is part of the observed state: when it
-  fails, the previous state stays stored and the next poll retries the
-  event instead of dropping it. A watch whose session no longer has a
+  session resumes. Admission into the local backend is part of the
+  observed state: when admission fails, the previous state stays stored
+  and the next poll retries the event instead of dropping it. ACP has
+  no prompt-accepted acknowledgement separate from turn completion, so
+  post-admission failures use the local backend's own turn recovery and
+  error reporting rather than rewinding GitHub state. A watch whose
+  session no longer has a
   conversation deactivates instead of resurrecting a detached/stopped
   session; re-mentioning the PR reactivates the row without resetting
   the baseline. Merged/closed watches deliver once then deactivate.

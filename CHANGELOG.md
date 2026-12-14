@@ -19,11 +19,11 @@ and deployment update channels.
   into the session, so an agent can end its turn while waiting on GitHub
   instead of polling CI inside the turn; the local session preamble
   teaches that handoff only when the configured `gh` binary exists.
-  Failed injections keep their prior state and retry, and watches for
-  detached/stopped sessions deactivate instead of resurrecting them.
-  Check events use counts rather than attacker-controlled check names.
-  Merged/closed watches deliver once then
-  deactivate. `GH_WATCH_ENABLED`, `GH_WATCH_INTERVAL_SECONDS` and
+  Injection admission failures keep their prior state and retry, and
+  watches for detached/stopped sessions deactivate instead of
+  resurrecting them. Check events use counts rather than
+  attacker-controlled check names. Merged/closed watches deliver once
+  then deactivate. `GH_WATCH_ENABLED`, `GH_WATCH_INTERVAL_SECONDS` and
   `GH_WATCH_BIN` configure it; the binary must be gh 2.50+ authenticated
   for the watched repositories.
 
