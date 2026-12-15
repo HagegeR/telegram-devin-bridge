@@ -10,6 +10,17 @@ and deployment update channels.
 
 ### Added
 
+- **Daily host package maintenance on OpenRC**: when no bridge deploy is
+  pending, the existing 15-minute updater now refreshes the bridge Python
+  environment, Devin CLI, uv tools, npm global tools, running
+  compose-managed Docker services, and Alpine packages at most once every
+  24 hours. Docker recreation is limited to containers already running when
+  scanned; non-compose containers are skipped, and an existing local
+  `moonshine-asr` image is rebuilt. Alpine packages run last, and a detected
+  kernel package change reboots the host after maintenance finishes. The
+  updater wrapper can opt out with `SELF_UPDATE_HOST_MAINTENANCE=0` in
+  `/etc/conf.d/telegram-devin-bridge`; deploys now refresh both OpenRC cron
+  entries so existing hosts pick up the feature.
 - GitHub PR watcher for local sessions: pull-request links the agent
   reports in its replies are recorded per session, and a background task
   polls them via `gh` every `GH_WATCH_INTERVAL_SECONDS` (default 180).

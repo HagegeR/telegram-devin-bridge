@@ -1,7 +1,7 @@
 # Host package maintenance design
 
 Date: 2026-12-15
-Status: approved design, not yet implemented
+Status: approved design, implementation in progress
 
 ## Problem
 
@@ -22,15 +22,17 @@ make it possible to re-check whether that caveat still applies.
 - Regularly update managed packages without manual host access.
 - Keep bridge deployment reliability ahead of host maintenance.
 - Recreate affected running compose-managed containers after image updates.
+- Reboot the host automatically when, and only when, an Alpine kernel package
+  changes, because kernel upgrades do not take effect safely without one.
 - Preserve the test isolation guarantee: tests must never mutate the host
-  bridge, Devin CLI, package manager state, or Docker state.
+  bridge, Devin CLI, package manager state, Docker state, or reboot state.
 - After deployment, verify whether the current Devin CLI still negotiates
   ACP v1 or supports v2 message boundaries.
 
 ## Non-goals
 
-- No automatic host reboot.
-- No automatic Docker daemon restart.
+- No automatic Docker daemon restart outside a kernel-triggered host reboot.
+- No reboot when the kernel package set is unchanged.
 - No deletion of containers, volumes, or images.
 - No generic recreation of non-compose containers.
 - No updates to stopped containers that would leave them running afterward.
@@ -49,19 +51,25 @@ at most once per day.
 
 1. `deploy/openrc/telegram-devin-bridge-update` exports
    `SELF_UPDATE_HOST_MAINTENANCE=1` before invoking `deploy/self-update.sh`.
+   The wrapper keeps an operator escape hatch: a value already set in
+   `/etc/conf.d/telegram-devin-bridge` wins, so `0` disables maintenance.
    Manual `/update` invocations do not set the variable, so their behavior is
    unchanged.
-2. `self-update.sh` keeps its existing host-wide `.self-update.lock`.
+2. OpenRC deploys refresh both the updater and watchdog cron entries from the
+   checkout. Without this, an old updater wrapper would never gain the
+   maintenance flag. `SELF_UPDATE_OPENRC_CRON_DIR` overrides the target in
+   tests; production uses `/etc/periodic/15min`.
+3. `self-update.sh` keeps its existing host-wide `.self-update.lock`.
    Maintenance shares the lock, so it cannot overlap a deploy or another
    maintenance pass.
-3. If a bridge update is available, the checkout is dirty, or the previous
+4. If a bridge update is available, the checkout is dirty, or the previous
    install is incomplete, the updater performs only deployment work. Package
    maintenance is skipped for that run and happens on a later up-to-date run.
-4. When the bridge is up to date and maintenance is enabled, the updater
+5. When the bridge is up to date and maintenance is enabled, the updater
    checks `.host-maintenance-last`. The file contains a Unix timestamp.
    Missing or invalid content means maintenance is due. A timestamp younger
    than 86,400 seconds means it is not due.
-5. The stamp is written before the phases run. This prevents a broken package
+6. The stamp is written before the phases run. This prevents a broken package
    source from restarting the full maintenance pass every 15 minutes. Phase
    failures are still reflected in the log and the updater's exit status.
 
@@ -72,22 +80,27 @@ the final exit status is nonzero if any phase failed. When `timeout` is
 available, each phase is bounded to 10 minutes unless a more specific existing
 limit applies.
 
-1. Alpine packages: if `apk` exists and the process is root, run
-   `apk upgrade --update-cache`.
-2. Bridge Python environment:
+Alpine packages run last. A kernel upgrade can remove the running kernel's
+modules and break Docker immediately, so the Docker phase must finish before
+`apk` starts.
+
+1. Bridge Python environment:
    - upgrade `pip` inside `.venv`;
    - install runtime requirements with upgrade semantics through
      `deploy/requirements.py`;
    - if `faster_whisper` is already importable, also install the
      transcription requirements.
-3. Devin CLI: reuse the existing user-aware `devin update` behavior. On root
-   hosts with a `telegram-devin` user, the update runs as that user. A
-   missing or failing CLI does not fail bridge deployment, but it is counted
-   as a maintenance phase failure when maintenance itself is the operation
-   being run.
-4. uv tools: if `uv` exists, run `uv tool upgrade --all`.
-5. npm global tools: if `npm` exists, run `npm update -g`.
-6. Docker images and containers, described below.
+2. Devin CLI: reuse the existing user-aware `devin update` behavior. On root
+   hosts with a `telegram-devin` user, the update runs as that user. A missing
+   CLI is skipped like any other absent tool. A failing CLI is counted as a
+   maintenance phase failure.
+3. uv tools: if `uv` exists, run `uv tool upgrade --all`.
+4. npm global tools: if `npm` exists, run `npm update -g`.
+5. Docker images and containers, described below.
+6. Alpine packages: if `apk` exists and the process is root, compare installed
+   kernel package versions before and after `apk upgrade --update-cache`. The
+   package set is `linux-virt`, `linux-lts`, `linux-stable`, and `linux-edge`.
+   If the installed output changes, reboot after all phases have finished.
 
 Phases whose tool is absent are skipped rather than treated as failures.
 Command output must not include secrets. `.env` is parsed only for
@@ -124,9 +137,10 @@ that sidecar.
 
 - The maintenance pass does not delete Docker containers, images, volumes,
   or host files.
-- It does not reboot the host or restart Docker itself. Kernel and system
-  daemon updates can therefore require normal operator restarts before the
-  running process uses the new binary.
+- It does not restart Docker itself. Docker daemon package updates are applied
+  by the next normal service restart or by a kernel-triggered host reboot.
+- It reboots only after a detected Alpine kernel package change. Other package
+  updates do not trigger a reboot.
 - It does not start stopped containers.
 - It does not expand beyond compose-aware container recreation in this
   iteration.
@@ -137,9 +151,10 @@ that sidecar.
 ### OpenRC integration
 
 The existing updater cron entry remains in `/etc/periodic/15min`. Its only
-change is exporting `SELF_UPDATE_HOST_MAINTENANCE=1`. No new cron entry is
-needed because the timestamp gate turns the 15-minute trigger into a daily
-maintenance schedule.
+behavioral change is exporting `SELF_UPDATE_HOST_MAINTENANCE=1` by default.
+No new cron entry is needed because the timestamp gate turns the 15-minute
+trigger into a daily maintenance schedule. Deploys refresh the wrapper so
+existing hosts pick up the flag automatically.
 
 ## Testing
 
@@ -161,8 +176,13 @@ coverage must verify:
   service names;
 - containers stopped at scan time are not started;
 - non-compose containers are skipped;
+- Docker phases run before the Alpine package phase;
+- a changed kernel package version triggers exactly one reboot call after the
+  other phases, while an unchanged kernel does not;
+- OpenRC deploys refresh updater and watchdog cron entries only inside the
+  configured test cron directory;
 - tests make zero calls to real host package managers, Docker, service
-  managers, or the real Devin CLI.
+  managers, reboot, or the real Devin CLI.
 
 ## Rollout and verification
 
@@ -172,7 +192,8 @@ coverage must verify:
 3. Let the normal idle-aware deployment path update the host.
 4. Trigger or await the first real maintenance pass. Inspect
    `/var/log/telegram-devin-bridge-update.log` for per-phase results.
-5. Verify package state, including the installed Devin CLI version.
+5. Verify package state, including the installed Devin CLI version. If the
+   host reboots, verify the bridge and Docker services return afterward.
 6. Probe `devin acp` with an initialize request for protocol version 2.
    If the negotiated protocol remains 1, the original caveat is confirmed.
    If it negotiates 2, inspect a minimal local session's update notifications

@@ -333,6 +333,13 @@ Loop every `DEVIN_POLL_SECONDS` (default 3):
     restart is scheduled — bounded by `timeout 300` where available and
     run as the `telegram-devin` service user on root-invoked updates —
     so a missing, failing, or slow CLI never stalls a bridge deploy.
+    Independently of bridge revisions, the OpenRC cron updater runs daily
+    host maintenance when the bridge is already up to date: bridge Python
+    requirements, the Devin CLI, uv/npm tools, running compose-managed
+    Docker services, and Alpine packages are refreshed under the same
+    update lock. Docker recreation is limited to containers already running
+    when scanned; an Alpine kernel package change reboots the host after
+    the maintenance phases finish.
     Automatic updates defer for up to 120 minutes while `.bridge-busy`
     marks a pending prompt in a live local session. The marker is checked
     before installing and again before restarting; if a turn starts during
