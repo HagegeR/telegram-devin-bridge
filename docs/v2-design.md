@@ -337,9 +337,11 @@ Loop every `DEVIN_POLL_SECONDS` (default 3):
     host maintenance when the bridge is already up to date: bridge Python
     requirements, the Devin CLI, uv/npm tools, running compose-managed
     Docker services, and Alpine packages are refreshed under the same
-    update lock. Docker recreation is limited to containers already running
-    when scanned; an Alpine kernel package change reboots the host after
-    the maintenance phases finish.
+    update lock. Docker recreation is limited to unambiguous single-replica
+    compose services already running when scanned; one-off jobs and configs
+    with unrecoverable environment interpolation are skipped. An Alpine
+    kernel package change reboots the host after maintenance, but busy local
+    turns defer kernel work or the reboot until an idle updater run.
     Automatic updates defer for up to 120 minutes while `.bridge-busy`
     marks a pending prompt in a live local session. The marker is checked
     before installing and again before restarting; if a turn starts during

@@ -61,21 +61,50 @@ fi
 VENV_BIN=.venv/bin; [ -d .venv/Scripts ] && VENV_BIN=.venv/Scripts
 CHECK=0; [ "${1:-}" = "--check" ] && { CHECK=1; shift; }
 CHANNEL="${1:-${SELF_UPDATE_CHANNEL:-${SELF_UPDATE_BRANCH:-main}}}"
+HOST_MAINTENANCE_STAMP=.host-maintenance-last
+HOST_MAINTENANCE_APK_PENDING=.host-maintenance-apk-pending
+HOST_MAINTENANCE_REBOOT=.host-maintenance-reboot-needed
 busy_deferred() {
   [ "$CHECK" = 0 ] \
     && [ -z "${SELF_UPDATE_FORCE:-}" ] \
     && [ -f .bridge-busy ] \
     && [ -z "$(find .bridge-busy -mmin +120)" ]
 }
+
+reboot_if_needed() {
+  [ -f "$HOST_MAINTENANCE_REBOOT" ] || return 0
+  if busy_deferred; then
+    echo "host maintenance: reboot deferred: a local turn is in flight"
+    return 0
+  fi
+  echo "host maintenance: kernel updated; rebooting"
+  if ! command -v reboot >/dev/null 2>&1; then
+    echo "host maintenance: reboot command unavailable"
+    return 1
+  fi
+  rm -f "$HOST_MAINTENANCE_REBOOT"
+  if reboot; then
+    return 0
+  fi
+  : > "$HOST_MAINTENANCE_REBOOT"
+  echo "host maintenance: reboot failed"
+  return 1
+}
+
 if busy_deferred; then
   echo "deferring update: a local turn is in flight"
   exit 0
+fi
+if [ "$CHECK" = 0 ] && [ -f "$HOST_MAINTENANCE_REBOOT" ]; then
+  REBOOT_STATUS=0
+  reboot_if_needed || REBOOT_STATUS=$?
+  exit "$REBOOT_STATUS"
 fi
 SERVICE="${SELF_UPDATE_SERVICE:-telegram-devin-bridge}"
 MARKER=.self-update-rev
 PREV=$(cat "$MARKER" 2>/dev/null || true)
 
-HOST_MAINTENANCE_STAMP=.host-maintenance-last
+DOCKER_PS_FORMAT='{{.ID}}|{{.Names}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.service"}}|{{.Label "com.docker.compose.project.working_dir"}}|{{.Label "com.docker.compose.project.config_files"}}|{{.Label "com.docker.compose.oneoff"}}'
 host_maintenance_due() {
   [ -f "$HOST_MAINTENANCE_STAMP" ] || return 0
   HM_LAST=$(cat "$HOST_MAINTENANCE_STAMP" 2>/dev/null || true)
@@ -117,6 +146,31 @@ compose_config_valid() {
   [ "$CCV_ANY" -eq 1 ] && [ "$CCV_MISSING" -eq 0 ]
 }
 
+compose_config_uses_interpolation() {
+  CCUI_CONFIGS=$1
+  CCUI_FOUND=0
+  CCUI_OLD_IFS=$IFS
+  IFS=','
+  for CCUI_FILE in $CCUI_CONFIGS; do
+    [ -n "$CCUI_FILE" ] || continue
+    if grep -Fq '$' "$CCUI_FILE"; then
+      CCUI_FOUND=1
+    fi
+  done
+  IFS=$CCUI_OLD_IFS
+  [ "$CCUI_FOUND" -eq 1 ]
+}
+
+compose_regular_container_count() {
+  CRC_PROJECT=$1
+  CRC_SERVICE=$2
+  CRC_OUT=$(docker ps -a \
+    --filter "label=com.docker.compose.project=$CRC_PROJECT" \
+    --filter "label=com.docker.compose.service=$CRC_SERVICE" \
+    --format '{{.Label "com.docker.compose.oneoff"}}' 2>/dev/null </dev/null) || return 1
+  printf '%s\n' "$CRC_OUT" | awk 'NF && tolower($1) != "true" {n++} END{print n+0}'
+}
+
 compose_project_command() {
   CPC_WORKDIR=$1
   CPC_PROJECT=$2
@@ -147,14 +201,14 @@ docker_host_maintenance() {
   DH_FAILURES=0
   DH_SCAN=$(mktemp "${TMPDIR:-/tmp}/telegram-devin-maintenance-docker.XXXXXX") || return 1
   if command -v timeout >/dev/null 2>&1; then
-    if timeout 600 docker ps --format '{{.ID}}|{{.Names}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.service"}}|{{.Label "com.docker.compose.project.working_dir"}}|{{.Label "com.docker.compose.project.config_files"}}' \
+    if timeout 600 docker ps --format "$DOCKER_PS_FORMAT" \
       > "$DH_SCAN" 2>/dev/null; then
       DH_SCAN_STATUS=0
     else
       DH_SCAN_STATUS=1
     fi
   else
-    if docker ps --format '{{.ID}}|{{.Names}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.service"}}|{{.Label "com.docker.compose.project.working_dir"}}|{{.Label "com.docker.compose.project.config_files"}}' \
+    if docker ps --format "$DOCKER_PS_FORMAT" \
       > "$DH_SCAN" 2>/dev/null; then
       DH_SCAN_STATUS=0
     else
@@ -166,14 +220,30 @@ docker_host_maintenance() {
     rm -f "$DH_SCAN"
     return 0
   fi
-  while IFS='|' read -r DH_ID DH_NAME DH_PROJECT DH_SERVICE DH_WORKDIR DH_CONFIGS; do
+  while IFS='|' read -r DH_ID DH_NAME DH_PROJECT DH_SERVICE DH_WORKDIR DH_CONFIGS DH_ONEOFF; do
     [ -n "$DH_ID" ] || continue
     if [ -z "$DH_PROJECT" ] || [ -z "$DH_SERVICE" ]; then
       echo "host maintenance: skipping unmanaged Docker container $DH_NAME"
       continue
     fi
+    if [ "$DH_ONEOFF" = "True" ] || [ "$DH_ONEOFF" = "true" ]; then
+      echo "host maintenance: skipping one-off Compose container $DH_NAME"
+      continue
+    fi
     if ! compose_config_valid "$DH_WORKDIR" "$DH_CONFIGS"; then
       echo "host maintenance: skipping $DH_NAME; compose config unavailable"
+      continue
+    fi
+    if compose_config_uses_interpolation "$DH_CONFIGS"; then
+      echo "host maintenance: skipping $DH_NAME; compose config uses environment interpolation"
+      continue
+    fi
+    if ! DH_REGULAR_COUNT=$(compose_regular_container_count "$DH_PROJECT" "$DH_SERVICE"); then
+      echo "host maintenance: skipping $DH_NAME; compose container inventory unavailable"
+      continue
+    fi
+    if [ "$DH_REGULAR_COUNT" -ne 1 ]; then
+      echo "host maintenance: skipping $DH_NAME; multiple Compose replicas or ambiguous state"
       continue
     fi
     if compose_project_command \
@@ -189,10 +259,28 @@ docker_host_maintenance() {
   if docker image inspect moonshine-asr >/dev/null 2>&1 \
     && [ -f deploy/moonshine/Dockerfile ]; then
     run_maintenance_phase "moonshine-asr image" 600 \
-      docker build --pull -q -t moonshine-asr deploy/moonshine \
+      docker build --pull -q \
+      --build-arg "MOONSHINE_PACKAGES_STAMP=$(date -u +%F)" \
+      -t moonshine-asr deploy/moonshine \
       || DH_FAILURES=$((DH_FAILURES + 1))
   fi
   [ "$DH_FAILURES" -eq 0 ]
+}
+
+run_apk_host_maintenance() {
+  if ! command -v apk >/dev/null 2>&1 || [ "$(id -u)" -ne 0 ]; then
+    return 0
+  fi
+  RAH_STATUS=0
+  RAH_KERNEL_BEFORE=$(apk list --installed linux-virt linux-lts linux-stable linux-edge 2>/dev/null || true)
+  run_maintenance_phase "apk upgrade" 600 apk upgrade --update-cache \
+    || RAH_STATUS=1
+  RAH_KERNEL_AFTER=$(apk list --installed linux-virt linux-lts linux-stable linux-edge 2>/dev/null || true)
+  if [ "$RAH_KERNEL_BEFORE" != "$RAH_KERNEL_AFTER" ]; then
+    : > "$HOST_MAINTENANCE_REBOOT"
+    echo "host maintenance: kernel updated; reboot required"
+  fi
+  return "$RAH_STATUS"
 }
 
 run_host_maintenance() {
@@ -202,7 +290,6 @@ run_host_maintenance() {
   fi
   date +%s > "$HOST_MAINTENANCE_STAMP"
   HM_FAILURES=0
-  HM_REBOOT_NEEDED=0
   if [ -x "$VENV_BIN/python" ] && [ -x "$VENV_BIN/pip" ]; then
     run_maintenance_phase "bridge pip" 600 \
       "$VENV_BIN/python" -m pip install -q --upgrade pip \
@@ -245,23 +332,15 @@ run_host_maintenance() {
     docker_host_maintenance || HM_FAILURES=$((HM_FAILURES + 1))
   fi
   if command -v apk >/dev/null 2>&1 && [ "$(id -u)" -eq 0 ]; then
-    HM_KERNEL_BEFORE=$(apk list --installed linux-virt linux-lts linux-stable linux-edge 2>/dev/null || true)
-    run_maintenance_phase "apk upgrade" 600 apk upgrade --update-cache \
-      || HM_FAILURES=$((HM_FAILURES + 1))
-    HM_KERNEL_AFTER=$(apk list --installed linux-virt linux-lts linux-stable linux-edge 2>/dev/null || true)
-    if [ "$HM_KERNEL_BEFORE" != "$HM_KERNEL_AFTER" ]; then
-      HM_REBOOT_NEEDED=1
-    fi
-  fi
-  if [ "$HM_REBOOT_NEEDED" -eq 1 ]; then
-    echo "host maintenance: kernel updated; rebooting"
-    if command -v reboot >/dev/null 2>&1; then
-      reboot || HM_FAILURES=$((HM_FAILURES + 1))
+    if busy_deferred; then
+      echo "host maintenance: Alpine package maintenance deferred: a local turn is in flight"
+      : > "$HOST_MAINTENANCE_APK_PENDING"
     else
-      echo "host maintenance: reboot command unavailable"
-      HM_FAILURES=$((HM_FAILURES + 1))
+      rm -f "$HOST_MAINTENANCE_APK_PENDING"
+      run_apk_host_maintenance || HM_FAILURES=$((HM_FAILURES + 1))
     fi
   fi
+  reboot_if_needed || HM_FAILURES=$((HM_FAILURES + 1))
   if [ "$HM_FAILURES" -eq 0 ]; then
     echo "host maintenance complete"
     return 0
@@ -313,7 +392,14 @@ if [ "$LOCAL" = "$REMOTE" ] && git diff --quiet && git diff --cached --quiet && 
   echo "up to date at $(git rev-parse --short HEAD) ($TRACK)"
   HOST_MAINTENANCE_STATUS=0
   if [ "$CHECK" = 0 ] && [ "${SELF_UPDATE_HOST_MAINTENANCE:-}" = "1" ]; then
-    run_host_maintenance || HOST_MAINTENANCE_STATUS=$?
+    if [ -f "$HOST_MAINTENANCE_APK_PENDING" ] && ! host_maintenance_due; then
+      echo "host maintenance: retrying deferred Alpine package maintenance"
+      rm -f "$HOST_MAINTENANCE_APK_PENDING"
+      run_apk_host_maintenance || HOST_MAINTENANCE_STATUS=$((HOST_MAINTENANCE_STATUS + 1))
+      reboot_if_needed || HOST_MAINTENANCE_STATUS=$((HOST_MAINTENANCE_STATUS + 1))
+    else
+      run_host_maintenance || HOST_MAINTENANCE_STATUS=$?
+    fi
   fi
   exit "$HOST_MAINTENANCE_STATUS"
 fi

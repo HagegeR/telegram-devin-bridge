@@ -30,7 +30,8 @@ the Docker transcription backend or another deployment needs it).
   The host tracks `origin/main`; a checkout of another branch for live testing
   is reverted within 15 min unless merged. When no deploy is pending, the
   same entry performs daily package maintenance and reboots automatically if
-  an Alpine kernel package changed.
+  an Alpine kernel package changed, deferring that work while a local turn is
+  busy.
 - Swap: with < 2 GB RAM keep swap partitions in `/etc/fstab` and confirm
   `/proc/swaps` after boot.
 

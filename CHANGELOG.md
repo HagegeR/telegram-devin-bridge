@@ -14,10 +14,14 @@ and deployment update channels.
   pending, the existing 15-minute updater now refreshes the bridge Python
   environment, Devin CLI, uv tools, npm global tools, running
   compose-managed Docker services, and Alpine packages at most once every
-  24 hours. Docker recreation is limited to containers already running when
-  scanned; non-compose containers are skipped, and an existing local
-  `moonshine-asr` image is rebuilt. Alpine packages run last, and a detected
-  kernel package change reboots the host after maintenance finishes. The
+  24 hours. Docker recreation is limited to unambiguous single-replica
+  services already running when scanned; non-compose, one-off, interpolated,
+  and multi-replica services are skipped, and an existing local
+  `moonshine-asr` image is rebuilt with a daily cache-busting build argument
+  for its unpinned Python packages. Alpine packages run last, and a detected
+  kernel package change reboots the host after maintenance finishes. Busy
+  local turns defer Alpine maintenance or the reboot until an idle updater
+  run. The
   updater wrapper can opt out with `SELF_UPDATE_HOST_MAINTENANCE=0` in
   `/etc/conf.d/telegram-devin-bridge`; deploys now refresh both OpenRC cron
   entries so existing hosts pick up the feature.

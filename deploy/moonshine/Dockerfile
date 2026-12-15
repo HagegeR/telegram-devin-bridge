@@ -1,7 +1,5 @@
 FROM python:3.12-slim
 
-RUN pip install --no-cache-dir sherpa-onnx numpy
-
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl bzip2 \
     && rm -rf /var/lib/apt/lists/* \
@@ -17,6 +15,11 @@ RUN apt-get update \
        ! -name cached_decode.int8.onnx \
        ! -name tokens.txt \
        -exec rm -rf {} +
+
+ARG MOONSHINE_PACKAGES_STAMP=unknown
+RUN echo "$MOONSHINE_PACKAGES_STAMP" >/tmp/moonshine-packages-stamp \
+    && pip install --no-cache-dir sherpa-onnx numpy \
+    && rm /tmp/moonshine-packages-stamp
 
 WORKDIR /app
 COPY transcribe.py /app/transcribe.py

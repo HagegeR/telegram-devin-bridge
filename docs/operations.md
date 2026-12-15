@@ -122,12 +122,18 @@ when already installed, the Devin CLI, uv tools, npm global tools, Docker
 images, and Alpine packages. Docker maintenance is compose-aware: it pulls
 and recreates only services whose containers were already running and skips
 non-compose containers instead of reconstructing arbitrary `docker run`
-invocations. An existing local `moonshine-asr` image is rebuilt with
-`docker build --pull`; absent images are not built. Alpine packages run last
-because kernel upgrades can remove the running kernel's modules. The updater
-compares installed `linux-virt`/`linux-lts`/`linux-stable`/`linux-edge`
+invocations. Recreation is deliberately conservative: one-off jobs,
+multi-replica or otherwise ambiguous services, and compose files containing
+`$` interpolation are skipped because their original runtime context cannot
+be reconstructed safely. An existing local `moonshine-asr` image is rebuilt
+with `docker build --pull` and a daily cache-busting build argument for its
+unpinned Python-package layer; absent images are not built. Alpine packages run
+last because kernel upgrades can remove the running kernel's modules. The
+updater compares installed `linux-virt`/`linux-lts`/`linux-stable`/`linux-edge`
 package versions before and after `apk upgrade --update-cache` and reboots
-the host only when that output changes. Other package updates never trigger
+the host only when that output changes. If a local turn is in flight, Alpine
+maintenance or an already-needed reboot is deferred to a later idle updater
+run rather than interrupting the turn. Other package updates never trigger
 a reboot. Deploys refresh both OpenRC cron entries from the checkout so
 existing hosts pick up the maintenance-enabled updater wrapper.
 The host checkout is deploy-only: local changes are discarded on purpose.

@@ -100,7 +100,14 @@ modules and break Docker immediately, so the Docker phase must finish before
 6. Alpine packages: if `apk` exists and the process is root, compare installed
    kernel package versions before and after `apk upgrade --update-cache`. The
    package set is `linux-virt`, `linux-lts`, `linux-stable`, and `linux-edge`.
-   If the installed output changes, reboot after all phases have finished.
+   If the installed output changes, write `.host-maintenance-reboot-needed`
+   and reboot only while no local turn is busy. If a turn starts before the
+   Alpine phase, skip that phase, write `.host-maintenance-apk-pending`, and
+   retry it on a later idle up-to-date run even when the 24-hour stamp is
+   fresh. If a turn starts after the kernel changed, leave the reboot marker
+   in place; the next idle updater run reboots before network fetches,
+   deployment, or other maintenance work. That ordering matters because the
+   kernel mismatch can already have broken Docker or networking.
 
 Phases whose tool is absent are skipped rather than treated as failures.
 Command output must not include secrets. `.env` is parsed only for
@@ -115,23 +122,33 @@ For each running compose-managed container:
 
 1. Read the compose project, service, working directory, and config-file
    labels.
-2. Skip with a log entry when the working directory or config files are
-   missing.
-3. Run `docker compose pull <service>` in that project context.
-4. If the pull succeeds, run
+2. Skip with a log entry when the container is a Compose one-off job, when
+   the working directory or config files are missing, or when any compose
+   file contains `$` interpolation. Compose labels do not preserve the
+   original `--env-file` or shell interpolation context, so such services
+   cannot be recreated reproducibly.
+3. Inspect all containers for the same project and service. Unless exactly
+   one regular (non-one-off) container exists, skip the service as ambiguous.
+   This avoids service-level reconciliation starting a deliberately stopped
+   replica or removing replicas created by an operator scale override. It is
+   intentionally conservative: multi-replica services are not managed in this
+   iteration.
+4. Run `docker compose pull <service>` in that project context.
+5. If the pull succeeds, run
    `docker compose up -d --no-deps <service>` in the same context. Compose
    decides whether recreation is necessary. This can also apply compose-file
    configuration drift, which is correct for a compose-managed service.
-5. Do not start containers that were stopped at scan time.
+6. Do not start containers that were stopped at scan time.
 
 Running containers without compose labels are logged as skipped and
 unmanaged. They are not generically recreated because reconstructing arbitrary
 `docker run` configuration is unsafe.
 
 If a local `moonshine-asr` image already exists, refresh it with
-`docker build --pull -q -t moonshine-asr deploy/moonshine`. If the image is
-absent, do not build it; absence means this deployment has not opted into
-that sidecar.
+`docker build --pull` and a daily `MOONSHINE_PACKAGES_STAMP` build arg. The
+stamp invalidates only the unpinned Python-package layer; the large model
+layer stays cached. If the image is absent, do not build it; absence means
+this deployment has not opted into that sidecar.
 
 ### Safety boundaries
 
@@ -140,7 +157,8 @@ that sidecar.
 - It does not restart Docker itself. Docker daemon package updates are applied
   by the next normal service restart or by a kernel-triggered host reboot.
 - It reboots only after a detected Alpine kernel package change. Other package
-  updates do not trigger a reboot.
+  updates do not trigger a reboot. A busy local turn defers kernel work or an
+  already-required reboot rather than being interrupted.
 - It does not start stopped containers.
 - It does not expand beyond compose-aware container recreation in this
   iteration.
@@ -175,10 +193,15 @@ coverage must verify:
 - compose-managed running containers are pulled and recreated through their
   service names;
 - containers stopped at scan time are not started;
-- non-compose containers are skipped;
+- non-compose, one-off, interpolated-config, and multi-replica or ambiguous
+  compose services are skipped;
 - Docker phases run before the Alpine package phase;
 - a changed kernel package version triggers exactly one reboot call after the
   other phases, while an unchanged kernel does not;
+- a busy marker created before the Alpine phase defers only that phase and a
+  fresh maintenance stamp does not prevent its idle retry;
+- a busy marker created after a kernel change defers the reboot, and the
+  reboot marker takes precedence over all later updater work once idle;
 - OpenRC deploys refresh updater and watchdog cron entries only inside the
   configured test cron directory;
 - tests make zero calls to real host package managers, Docker, service
