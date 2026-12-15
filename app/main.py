@@ -43,6 +43,7 @@ from app.formatting import (
     rich_paragraph,
     split_long_text,
 )
+from app.ghwatch import GhWatcher, gh_watch_available
 from app.local import (
     ACP_SESSION_MODES,
     APPROVAL_SKIPPING_MODES,
@@ -219,6 +220,10 @@ class Bridge:
         self.local.on_mode_change = self._on_local_mode_change
         self.local.rate_limit_policy = self._local_rate_limit_policy
         self.telegram = telegram
+        self.ghwatch = GhWatcher(
+            settings, store, self.local, telegram,
+            lock_for_conversation=self._lock,
+        )
         self.bot_username = settings.bot_username or ""
         self.bot_topics_enabled = False
         self.implicit_topics: dict[tuple[int, int], float] = {}
@@ -228,6 +233,7 @@ class Bridge:
         self.lock_refs: dict[str, int] = {}
         self.background_tasks: set[asyncio.Task[None]] = set()
         self._janitor_task: asyncio.Task[None] | None = None
+        self._gh_watch_task: asyncio.Task[None] | None = None
         self.denied_notices: dict[tuple[int, int], float] = {}
         self._update_queue: asyncio.Queue[Mapping[str, object]] = asyncio.Queue(
             maxsize=_UPDATE_QUEUE_SIZE
@@ -332,6 +338,10 @@ class Bridge:
         # burning their session/load deadline
         await self._replay_interrupted_turns()
         await self._resume_watchers()
+        # Owed user prompts must win the resume race: a github-watch prompt
+        # before this point would replace their durable replay marker
+        if gh_watch_available(self.settings):
+            self._gh_watch_task = asyncio.create_task(self.ghwatch.run())
         self._sync_bridge_busy_marker()
         if not await self._announce_update():
             task = asyncio.create_task(self._retry_announce_update())
@@ -657,6 +667,10 @@ class Bridge:
             self._janitor_task.cancel()
             await asyncio.gather(self._janitor_task, return_exceptions=True)
             self._janitor_task = None
+        if self._gh_watch_task is not None:
+            self._gh_watch_task.cancel()
+            await asyncio.gather(self._gh_watch_task, return_exceptions=True)
+            self._gh_watch_task = None
         for task in self._worker_tasks:
             task.cancel()
         if self._worker_tasks:
@@ -1819,7 +1833,8 @@ class Bridge:
             conversation = await self.create_session_for_message(
                 message,
                 preamble_for_platform(
-                    self.store.get_settings(conv_key).platform
+                    self.store.get_settings(conv_key).platform,
+                    gh_watch_enabled=self.gh_watch_running(),
                 )
                 + text,
                 title,
@@ -2763,6 +2778,9 @@ class Bridge:
             conversation.conv_key,
             conversation.session_id,
         )
+
+    def gh_watch_running(self) -> bool:
+        return self._gh_watch_task is not None and not self._gh_watch_task.done()
 
     async def stop_conversation(self, conversation: Conversation) -> None:
         task = self.watchers.pop(conversation.session_id, None)

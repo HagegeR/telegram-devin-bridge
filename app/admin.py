@@ -52,6 +52,7 @@ _NEVER_ENV_KEYS = frozenset(
         "TRANSCRIPTION_DOCKER_IMAGE",
         "WHISPER_CPP_BIN",
         "WHISPER_CPP_MODEL",
+        "GH_WATCH_BIN",
     }
 )
 _RATE_LIMIT = 10  # requests per minute

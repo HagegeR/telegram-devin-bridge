@@ -279,6 +279,16 @@ class Store:
                     sessions INTEGER NOT NULL DEFAULT 0,
                     last_seen_at REAL NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS gh_watches (
+                    repo TEXT NOT NULL,
+                    pr INTEGER NOT NULL,
+                    session_id TEXT NOT NULL,
+                    state_json TEXT NOT NULL DEFAULT '{}',
+                    active INTEGER NOT NULL DEFAULT 1,
+                    created_at REAL NOT NULL,
+                    checked_at REAL,
+                    PRIMARY KEY (repo, pr, session_id)
+                );
                 """
             )
             columns = {
@@ -1280,12 +1290,91 @@ class Store:
             self.connection.execute(
                 "DELETE FROM local_events WHERE session_id = ?", (session_id,)
             )
+            # session/delete is terminal; a later poll must not resurrect it
+            self.connection.execute(
+                "UPDATE gh_watches SET active = 0 WHERE session_id = ?",
+                (session_id,),
+            )
 
     def cleanup_local_events(self, max_age_seconds: float = 7 * 86400) -> None:
         with self.lock, self.connection:
             self.connection.execute(
                 "DELETE FROM local_events WHERE created_at < ?",
                 (time.time() - max_age_seconds,),
+            )
+
+    def list_local_events_since(
+        self, created_at: float, before: float
+    ) -> list[tuple[str, str, float]]:
+        with self.lock:
+            rows = self.connection.execute(
+                "SELECT session_id, message, created_at FROM local_events"
+                " WHERE created_at > ? AND created_at <= ? ORDER BY created_at",
+                (created_at, before),
+            ).fetchall()
+        return [(str(r[0]), str(r[1]), float(r[2])) for r in rows]
+
+    def upsert_gh_watch(
+        self,
+        repo: str,
+        pr: int,
+        session_id: str,
+        created_at: float | None = None,
+    ) -> None:
+        timestamp = time.time() if created_at is None else created_at
+        with self.lock, self.connection:
+            # Re-mentioning must not reset the diff baseline or report-time
+            # cutoff and fire old state as new events; it only reactivates a
+            # lifecycle-stopped row
+            self.connection.execute(
+                "INSERT INTO gh_watches"
+                " (repo, pr, session_id, state_json, active, created_at)"
+                " VALUES (?, ?, ?, '{}', 1, ?)"
+                " ON CONFLICT(repo, pr, session_id) DO UPDATE SET active = 1",
+                (repo, pr, session_id, timestamp),
+            )
+
+    def list_gh_watches(self) -> list[dict[str, object]]:
+        with self.lock:
+            rows = self.connection.execute(
+                "SELECT repo, pr, session_id, state_json, active, created_at"
+                " FROM gh_watches WHERE active = 1"
+            ).fetchall()
+        return [
+            {
+                "repo": str(r[0]),
+                "pr": int(r[1]),
+                "session_id": str(r[2]),
+                "state_json": str(r[3]),
+                "active": bool(r[4]),
+                "created_at": float(r[5]),
+            }
+            for r in rows
+        ]
+
+    def update_gh_watch(
+        self,
+        repo: str,
+        pr: int,
+        session_id: str,
+        state_json: str,
+        *,
+        active: bool = True,
+    ) -> None:
+        with self.lock, self.connection:
+            self.connection.execute(
+                "UPDATE gh_watches SET state_json = ?, active = ?,"
+                " checked_at = ?"
+                " WHERE repo = ? AND pr = ? AND session_id = ?",
+                (state_json, int(active), time.time(), repo, pr, session_id),
+            )
+
+    def deactivate_gh_watch(self, repo: str, pr: int, session_id: str) -> None:
+        with self.lock, self.connection:
+            self.connection.execute(
+                "UPDATE gh_watches SET active = 0, checked_at = ?"
+                " WHERE repo = ? AND pr = ? AND session_id = ?",
+                (time.time(), repo, pr, session_id),
             )
 
     def add_report(

@@ -119,6 +119,41 @@ alive, and stops when `status_enum` is not `working`/`resumed`/`resume_requested
   previous turn delivers un-attributed rather than claiming the newer
   message. The "⏳ Working…" status re-posts after delivered replies
   (10s cooldown) so progress stays last in the thread.
+- GitHub PR watcher (`ghwatch.py`): emitted local events are scanned for
+  `github.com/<org>/<repo>/pull/<n>` links, each (session, PR) pair is
+  recorded in `gh_watches` (deduped, survives restarts), and a background
+  task polls `gh` 2.50+ every `GH_WATCH_INTERVAL_SECONDS` (default 180): three
+  calls per watch (`pr checks`, `pr view`, latest `pulls/N/comments`),
+  plus a commit-status lookup only when `gh` exports a terminal commit
+  status without its creation time. Calls explicitly target github.com even
+  when `GH_HOST` names an Enterprise default.
+  Only meaningful transitions emit — a check newly reaching a terminal
+  conclusion, a completed check run (including one that started and
+  finished between polls or ran on a new head commit), all-checks-done,
+  merge/close/reopen, a new review, new issue or inline comments. The
+  first poll stays quiet for pre-existing state, reviews and comments;
+  checks completed after the session reported the PR still report. Check
+  outcomes are counts, not check names, because those names are untrusted
+  metadata being injected into a host agent. Each event injects a
+  `[github-watch] …` prompt into the session and then posts the same delta
+  once to the session's topic, honoring the chat's silent-notification
+  setting. A live turn receives it as a steer like an operator follow-up;
+  an idle session resumes. Admission into the local backend is part of the
+  observed state: when admission fails, the previous state stays stored
+  and the next poll retries the event instead of dropping it. ACP has
+  no prompt-accepted acknowledgement separate from turn completion, so
+  post-admission failures use the local backend's own turn recovery and
+  error reporting rather than rewinding GitHub state. A watch whose
+  session no longer has a conversation deactivates instead of resurrecting
+  a detached/stopped session; re-mentioning the PR reactivates the row
+  without resetting the baseline. Merged/closed watches deliver once then
+  deactivate.
+  Disabled via `GH_WATCH_ENABLED=false` or when the configured binary
+  does not exist; `GH_WATCH_BIN` overrides the `gh` binary. Startup
+  launches the task only after interrupted user prompts replay, so a
+  GitHub wakeup cannot replace their durable prompt marker. The local
+  preamble teaches the park-and-wake handoff only while the watcher task
+  runs.
 
 ### Inbound flow (webhook)
 1. Verify secret header (403 otherwise). Parse `update_id`; if already in `processed_updates` return `{accepted:true}`; else insert the marker + the full payload into `pending_updates` atomically, so a restart before dispatch replays it at startup instead of losing an accepted update.
@@ -338,7 +373,11 @@ Loop every `DEVIN_POLL_SECONDS` (default 3):
     `LOCAL_SYSTEM_PREAMBLE` (the cloud preamble, except the rich-result
     paragraph), which teaches the agent to write the file and emit
     `ATTACHMENT:{"url":"file:///absolute/path"}` on its own line rather
-    than sending only a host path or `<ref_file>` citation. The local
+    than sending only a host path or `<ref_file>` citation. When
+    `GH_WATCH_ENABLED` is on, the local preamble also teaches that a
+    reported GitHub pull-request URL is watched and the agent can end
+    its turn instead of polling CI/review; `preamble_for_platform`
+    strips that sentence when the watcher is disabled. The local
     backend accepts only `file://` URLs for absolute regular files on
     the local host (empty/`localhost` authority, no query/fragment, at
     most 50 MB), infers their content type from the filename, and the

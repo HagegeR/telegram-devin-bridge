@@ -8,6 +8,26 @@ and deployment update channels.
 
 ## [Unreleased]
 
+### Added
+
+- GitHub PR watcher for local sessions: pull-request links the agent
+  reports in its replies are recorded per session, and a background task
+  polls them via `gh` every `GH_WATCH_INTERVAL_SECONDS` (default 180).
+  Meaningful transitions — a check newly failing, all checks done, the PR
+  merging/closing/reopening, new reviews, new issue or inline comments —
+  post once to the session's topic (honoring silent chats) and inject
+  a `[github-watch]` prompt into the session, so an agent can end its
+  turn while waiting on GitHub instead of polling CI inside the turn;
+  the local session preamble teaches that handoff only while the watcher
+  task runs.
+  Injection admission failures keep their prior state and retry, and
+  watches for detached/stopped sessions deactivate instead of
+  resurrecting them. Check events use counts rather than
+  attacker-controlled check names. Merged/closed watches deliver once
+  then deactivate. `GH_WATCH_ENABLED`, `GH_WATCH_INTERVAL_SECONDS` and
+  `GH_WATCH_BIN` configure it; the binary must be gh 2.50+ authenticated
+  for the watched repositories.
+
 ### Fixed
 
 - **Running the test suite no longer restarts the host bridge or mutates
