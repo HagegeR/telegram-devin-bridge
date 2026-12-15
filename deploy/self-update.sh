@@ -64,6 +64,7 @@ CHANNEL="${1:-${SELF_UPDATE_CHANNEL:-${SELF_UPDATE_BRANCH:-main}}}"
 HOST_MAINTENANCE_STAMP=.host-maintenance-last
 HOST_MAINTENANCE_APK_PENDING=.host-maintenance-apk-pending
 HOST_MAINTENANCE_REBOOT=.host-maintenance-reboot-needed
+HOST_MAINTENANCE_BOOT_ID_FILE="${SELF_UPDATE_HOST_MAINTENANCE_BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}"
 busy_deferred() {
   [ "$CHECK" = 0 ] \
     && [ -z "${SELF_UPDATE_FORCE:-}" ] \
@@ -72,7 +73,7 @@ busy_deferred() {
 }
 
 record_reboot_needed() {
-  RRN_BOOT_ID=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)
+  RRN_BOOT_ID=$(cat "$HOST_MAINTENANCE_BOOT_ID_FILE" 2>/dev/null || true)
   if [ -n "$RRN_BOOT_ID" ]; then
     printf '%s\n' "$RRN_BOOT_ID" > "$HOST_MAINTENANCE_REBOOT"
   else
@@ -83,7 +84,7 @@ record_reboot_needed() {
 reboot_if_needed() {
   [ -f "$HOST_MAINTENANCE_REBOOT" ] || return 0
   RIN_SAVED_BOOT_ID=$(cat "$HOST_MAINTENANCE_REBOOT" 2>/dev/null || true)
-  RIN_CURRENT_BOOT_ID=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)
+  RIN_CURRENT_BOOT_ID=$(cat "$HOST_MAINTENANCE_BOOT_ID_FILE" 2>/dev/null || true)
   if [ -n "$RIN_SAVED_BOOT_ID" ] && [ -n "$RIN_CURRENT_BOOT_ID" ] \
     && [ "$RIN_SAVED_BOOT_ID" != "$RIN_CURRENT_BOOT_ID" ]; then
     echo "host maintenance: clearing stale reboot marker from previous boot"

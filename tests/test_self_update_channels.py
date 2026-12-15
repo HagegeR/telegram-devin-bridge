@@ -870,11 +870,14 @@ def _maintenance_env(tmp_path: Path) -> tuple[Path, dict[str, str]]:
         "esac\n",
     )
 
+    boot_id_file = tmp_path / "boot-id"
+    boot_id_file.write_text("test-boot-id\n")
     env = {
         **os.environ,
         **GIT_ENV,
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "SELF_UPDATE_HOST_MAINTENANCE": "1",
+        "SELF_UPDATE_HOST_MAINTENANCE_BOOT_ID_FILE": str(boot_id_file),
     }
     for var in (
         "INVOCATION_ID",
@@ -1556,7 +1559,8 @@ def test_host_maintenance_defers_reboot_while_bridge_busy(
     lines = calls.read_text().splitlines()
     assert "apk upgrade --update-cache" in lines
     assert not any(line.startswith("reboot") for line in lines)
-    assert (clone / ".host-maintenance-reboot-needed").exists()
+    reboot_marker = clone / ".host-maintenance-reboot-needed"
+    assert reboot_marker.read_text().strip() == "test-boot-id"
     assert "reboot deferred" in result.stdout
 
 
@@ -1565,7 +1569,7 @@ def test_host_maintenance_pending_reboot_runs_before_other_work(
 ):
     clone, _ = deploy_clone
     _mark_up_to_date(clone)
-    boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    boot_id = "test-boot-id"
     (clone / ".host-maintenance-reboot-needed").write_text(f"{boot_id}\n")
     git(clone, "remote", "set-url", "origin", str(tmp_path / "missing-origin"))
     calls, env = _maintenance_env(tmp_path)
@@ -1644,7 +1648,7 @@ def test_host_maintenance_pending_reboot_requires_opt_in(
 ):
     clone, _ = deploy_clone
     _mark_up_to_date(clone)
-    boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    boot_id = "test-boot-id"
     (clone / ".host-maintenance-reboot-needed").write_text(f"{boot_id}\n")
     calls, env = _maintenance_env(tmp_path)
     env["SELF_UPDATE_HOST_MAINTENANCE"] = "0"
@@ -1670,7 +1674,7 @@ def test_host_maintenance_pending_reboot_not_triggered_by_manual_update(
 ):
     clone, _ = deploy_clone
     _mark_up_to_date(clone)
-    boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    boot_id = "test-boot-id"
     (clone / ".host-maintenance-reboot-needed").write_text(f"{boot_id}\n")
     calls, env = _maintenance_env(tmp_path)
     env.pop("SELF_UPDATE_HOST_MAINTENANCE")
