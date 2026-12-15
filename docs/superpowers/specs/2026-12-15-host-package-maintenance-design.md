@@ -105,9 +105,13 @@ modules and break Docker immediately, so the Docker phase must finish before
    Alpine phase, skip that phase, write `.host-maintenance-apk-pending`, and
    retry it on a later idle up-to-date run even when the 24-hour stamp is
    fresh. If a turn starts after the kernel changed, leave the reboot marker
-   in place; the next idle updater run reboots before network fetches,
-   deployment, or other maintenance work. That ordering matters because the
-   kernel mismatch can already have broken Docker or networking.
+   in place. The marker records the Linux boot ID; if the host is rebooted
+   externally, the next updater clears the stale marker instead of rebooting
+   a second time. Otherwise the next idle maintenance-enabled updater run
+   reboots before network fetches, deployment, or other maintenance work.
+   Manual `/update` and opted-out cron runs do not process the marker. That
+   ordering matters because the kernel mismatch can already have broken
+   Docker or networking.
 
 Phases whose tool is absent are skipped rather than treated as failures.
 Command output must not include secrets. `.env` is parsed only for
@@ -201,7 +205,10 @@ coverage must verify:
 - a busy marker created before the Alpine phase defers only that phase and a
   fresh maintenance stamp does not prevent its idle retry;
 - a busy marker created after a kernel change defers the reboot, and the
-  reboot marker takes precedence over all later updater work once idle;
+  reboot marker takes precedence over later updater work only for
+  maintenance-enabled runs once idle;
+- a reboot marker stores the boot ID, and a changed boot ID clears the stale
+  marker without another reboot;
 - OpenRC deploys refresh updater and watchdog cron entries only inside the
   configured test cron directory;
 - tests make zero calls to real host package managers, Docker, service

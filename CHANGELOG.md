@@ -21,7 +21,8 @@ and deployment update channels.
   for its unpinned Python packages. Alpine packages run last, and a detected
   kernel package change reboots the host after maintenance finishes. Busy
   local turns defer Alpine maintenance or the reboot until an idle updater
-  run. The
+  run; reboot markers are boot-ID-aware so an external reboot does not cause
+  a redundant second reboot. The
   updater wrapper can opt out with `SELF_UPDATE_HOST_MAINTENANCE=0` in
   `/etc/conf.d/telegram-devin-bridge`; deploys now refresh both OpenRC cron
   entries so existing hosts pick up the feature.

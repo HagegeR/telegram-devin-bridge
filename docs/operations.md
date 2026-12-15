@@ -132,8 +132,11 @@ last because kernel upgrades can remove the running kernel's modules. The
 updater compares installed `linux-virt`/`linux-lts`/`linux-stable`/`linux-edge`
 package versions before and after `apk upgrade --update-cache` and reboots
 the host only when that output changes. If a local turn is in flight, Alpine
-maintenance or an already-needed reboot is deferred to a later idle updater
-run rather than interrupting the turn. Other package updates never trigger
+maintenance or an already-needed reboot is deferred to a later idle
+maintenance-enabled updater run rather than interrupting the turn. Pending
+reboot markers record the Linux boot ID, so an external reboot clears the
+marker instead of causing a redundant second reboot; manual `/update` and
+opted-out cron runs do not process them. Other package updates never trigger
 a reboot. Deploys refresh both OpenRC cron entries from the checkout so
 existing hosts pick up the maintenance-enabled updater wrapper.
 The host checkout is deploy-only: local changes are discarded on purpose.

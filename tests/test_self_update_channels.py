@@ -1565,7 +1565,8 @@ def test_host_maintenance_pending_reboot_runs_before_other_work(
 ):
     clone, _ = deploy_clone
     _mark_up_to_date(clone)
-    (clone / ".host-maintenance-reboot-needed").write_text("")
+    boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    (clone / ".host-maintenance-reboot-needed").write_text(f"{boot_id}\n")
     git(clone, "remote", "set-url", "origin", str(tmp_path / "missing-origin"))
     calls, env = _maintenance_env(tmp_path)
     _maintenance_venv(clone, calls)
@@ -1635,3 +1636,83 @@ def test_host_maintenance_defers_apk_while_busy_and_retries_when_idle(
     assert "apk upgrade --update-cache" in retry_lines
     assert "npm update -g" not in retry_lines
     assert not (clone / ".host-maintenance-apk-pending").exists()
+
+
+
+def test_host_maintenance_pending_reboot_requires_opt_in(
+    deploy_clone, tmp_path: Path
+):
+    clone, _ = deploy_clone
+    _mark_up_to_date(clone)
+    boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    (clone / ".host-maintenance-reboot-needed").write_text(f"{boot_id}\n")
+    calls, env = _maintenance_env(tmp_path)
+    env["SELF_UPDATE_HOST_MAINTENANCE"] = "0"
+    _maintenance_venv(clone, calls)
+
+    result = subprocess.run(
+        ["sh", "deploy/self-update.sh", "main"],
+        cwd=clone,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = calls.read_text().splitlines() if calls.exists() else []
+    assert not any(line.startswith("reboot") for line in lines)
+    assert (clone / ".host-maintenance-reboot-needed").exists()
+
+
+def test_host_maintenance_pending_reboot_not_triggered_by_manual_update(
+    deploy_clone, tmp_path: Path
+):
+    clone, _ = deploy_clone
+    _mark_up_to_date(clone)
+    boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    (clone / ".host-maintenance-reboot-needed").write_text(f"{boot_id}\n")
+    calls, env = _maintenance_env(tmp_path)
+    env.pop("SELF_UPDATE_HOST_MAINTENANCE")
+    env["SELF_UPDATE_FORCE"] = "1"
+    _maintenance_venv(clone, calls)
+
+    result = subprocess.run(
+        ["sh", "deploy/self-update.sh", "main"],
+        cwd=clone,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = calls.read_text().splitlines() if calls.exists() else []
+    assert not any(line.startswith("reboot") for line in lines)
+    assert (clone / ".host-maintenance-reboot-needed").exists()
+
+
+def test_host_maintenance_stale_reboot_boot_id_is_cleared(
+    deploy_clone, tmp_path: Path
+):
+    clone, _ = deploy_clone
+    _mark_up_to_date(clone)
+    (clone / ".host-maintenance-last").write_text(str(int(__import__("time").time())))
+    (clone / ".host-maintenance-reboot-needed").write_text("stale-boot-id\n")
+    calls, env = _maintenance_env(tmp_path)
+    _maintenance_venv(clone, calls)
+
+    result = subprocess.run(
+        ["sh", "deploy/self-update.sh", "main"],
+        cwd=clone,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = calls.read_text().splitlines() if calls.exists() else []
+    assert not any(line.startswith("reboot") for line in lines)
+    assert not (clone / ".host-maintenance-reboot-needed").exists()
+    assert "host maintenance not due" in result.stdout

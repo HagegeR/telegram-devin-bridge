@@ -71,11 +71,28 @@ busy_deferred() {
     && [ -z "$(find .bridge-busy -mmin +120)" ]
 }
 
+record_reboot_needed() {
+  RRN_BOOT_ID=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)
+  if [ -n "$RRN_BOOT_ID" ]; then
+    printf '%s\n' "$RRN_BOOT_ID" > "$HOST_MAINTENANCE_REBOOT"
+  else
+    : > "$HOST_MAINTENANCE_REBOOT"
+  fi
+}
+
 reboot_if_needed() {
   [ -f "$HOST_MAINTENANCE_REBOOT" ] || return 0
+  RIN_SAVED_BOOT_ID=$(cat "$HOST_MAINTENANCE_REBOOT" 2>/dev/null || true)
+  RIN_CURRENT_BOOT_ID=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)
+  if [ -n "$RIN_SAVED_BOOT_ID" ] && [ -n "$RIN_CURRENT_BOOT_ID" ] \
+    && [ "$RIN_SAVED_BOOT_ID" != "$RIN_CURRENT_BOOT_ID" ]; then
+    echo "host maintenance: clearing stale reboot marker from previous boot"
+    rm -f "$HOST_MAINTENANCE_REBOOT"
+    return 0
+  fi
   if busy_deferred; then
     echo "host maintenance: reboot deferred: a local turn is in flight"
-    return 0
+    return 2
   fi
   echo "host maintenance: kernel updated; rebooting"
   if ! command -v reboot >/dev/null 2>&1; then
@@ -84,9 +101,9 @@ reboot_if_needed() {
   fi
   rm -f "$HOST_MAINTENANCE_REBOOT"
   if reboot; then
-    return 0
+    return 2
   fi
-  : > "$HOST_MAINTENANCE_REBOOT"
+  record_reboot_needed
   echo "host maintenance: reboot failed"
   return 1
 }
@@ -95,10 +112,17 @@ if busy_deferred; then
   echo "deferring update: a local turn is in flight"
   exit 0
 fi
-if [ "$CHECK" = 0 ] && [ -f "$HOST_MAINTENANCE_REBOOT" ]; then
+if [ "$CHECK" = 0 ] \
+  && [ "${SELF_UPDATE_HOST_MAINTENANCE:-}" = "1" ] \
+  && [ -f "$HOST_MAINTENANCE_REBOOT" ]; then
   REBOOT_STATUS=0
   reboot_if_needed || REBOOT_STATUS=$?
-  exit "$REBOOT_STATUS"
+  if [ "$REBOOT_STATUS" -eq 2 ]; then
+    exit 0
+  fi
+  if [ "$REBOOT_STATUS" -ne 0 ]; then
+    exit "$REBOOT_STATUS"
+  fi
 fi
 SERVICE="${SELF_UPDATE_SERVICE:-telegram-devin-bridge}"
 MARKER=.self-update-rev
@@ -277,7 +301,7 @@ run_apk_host_maintenance() {
     || RAH_STATUS=1
   RAH_KERNEL_AFTER=$(apk list --installed linux-virt linux-lts linux-stable linux-edge 2>/dev/null || true)
   if [ "$RAH_KERNEL_BEFORE" != "$RAH_KERNEL_AFTER" ]; then
-    : > "$HOST_MAINTENANCE_REBOOT"
+    record_reboot_needed
     echo "host maintenance: kernel updated; reboot required"
   fi
   return "$RAH_STATUS"
@@ -340,7 +364,11 @@ run_host_maintenance() {
       run_apk_host_maintenance || HM_FAILURES=$((HM_FAILURES + 1))
     fi
   fi
-  reboot_if_needed || HM_FAILURES=$((HM_FAILURES + 1))
+  REBOOT_STATUS=0
+  reboot_if_needed || REBOOT_STATUS=$?
+  if [ "$REBOOT_STATUS" -ne 0 ] && [ "$REBOOT_STATUS" -ne 2 ]; then
+    HM_FAILURES=$((HM_FAILURES + 1))
+  fi
   if [ "$HM_FAILURES" -eq 0 ]; then
     echo "host maintenance complete"
     return 0
@@ -396,7 +424,11 @@ if [ "$LOCAL" = "$REMOTE" ] && git diff --quiet && git diff --cached --quiet && 
       echo "host maintenance: retrying deferred Alpine package maintenance"
       rm -f "$HOST_MAINTENANCE_APK_PENDING"
       run_apk_host_maintenance || HOST_MAINTENANCE_STATUS=$((HOST_MAINTENANCE_STATUS + 1))
-      reboot_if_needed || HOST_MAINTENANCE_STATUS=$((HOST_MAINTENANCE_STATUS + 1))
+      REBOOT_STATUS=0
+      reboot_if_needed || REBOOT_STATUS=$?
+      if [ "$REBOOT_STATUS" -ne 0 ] && [ "$REBOOT_STATUS" -ne 2 ]; then
+        HOST_MAINTENANCE_STATUS=$((HOST_MAINTENANCE_STATUS + 1))
+      fi
     else
       run_host_maintenance || HOST_MAINTENANCE_STATUS=$?
     fi
