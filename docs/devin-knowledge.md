@@ -109,7 +109,10 @@ the session is already forwarded.
   `/etc/conf.d/telegram-devin-bridge` (`SELF_UPDATE_CHANNEL`, `main` today) —
   a cron job pulls every 15 min, or the admin sends `/update` in Telegram
   (`/update <channel>` for a one-shot override). Merging to `main` is how
-  code reaches the host — never edit files on the host by hand.
+  code reaches the host — never edit files on the host by hand. The same
+  cron performs daily package maintenance when no deploy is pending and can
+  reboot the VM after an Alpine kernel change; treat a short outage in that
+  window as maintenance before assuming a crash.
 - After any bridge PR merges, assume the host still runs the OLD build until
   the user has run `/update` (or 15 min passed) — end the merge message with
   that reminder, and treat "it still does X" reports right after a merge as

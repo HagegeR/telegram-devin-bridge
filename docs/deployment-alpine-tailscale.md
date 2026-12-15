@@ -196,6 +196,13 @@ The update channel is configured once in `/etc/conf.d/telegram-devin-bridge`
 (`SELF_UPDATE_CHANNEL="main"` — or `stable`, `v1`, `v1.2`, `vX.Y.Z`;
 `SELF_UPDATE_BRANCH` is the legacy fallback) and read by both the service
 environment and the cron wrapper — set it there, not in the cron file.
+The updater wrapper also enables daily host maintenance by default
+(`SELF_UPDATE_HOST_MAINTENANCE=1`). Set it to `0` in the same conf.d file to
+opt out. Maintenance refreshes Python/Devin/uv/npm packages, pulls and
+recreates unambiguous single-replica compose services already running when
+scanned, upgrades Alpine packages, and reboots only when a kernel package
+changes. Busy local turns defer Alpine maintenance or the reboot until an
+idle updater run. Later deploys refresh both cron entries from the checkout.
 
 ## Remote control from Devin cloud sessions
 

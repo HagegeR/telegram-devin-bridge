@@ -832,3 +832,926 @@ def test_deploy_without_devin_cli_still_succeeds(
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert (clone / ".self-update-rev").exists()
+
+
+def _maintenance_env(tmp_path: Path) -> tuple[Path, dict[str, str]]:
+    """A spy PATH for host maintenance phases.
+
+    Every package-manager-looking command is a stub. The stubs make the test
+    independent of the host platform and prove the real host tools are never
+    invoked from this shell-level suite.
+    """
+    calls = tmp_path / "maintenance-calls"
+    bin_dir = tmp_path / "maintenance-bin"
+    bin_dir.mkdir()
+
+    def stub(name: str, body: str = "") -> None:
+        path = bin_dir / name
+        path.write_text(
+            "#!/bin/sh\n"
+            f'echo "{name} $*" >> "{calls}"\n'
+            + body
+            + "exit 0\n"
+        )
+        path.chmod(0o755)
+
+    root_id = bin_dir / "id"
+    root_id.write_text(
+        '#!/bin/sh\nif [ "$1" = "-u" ]; then echo 0; else exit 1; fi\n'
+    )
+    root_id.chmod(0o755)
+    for name in ("apk", "uv", "npm", "devin", "rc-service", "systemctl", "pkill", "reboot"):
+        stub(name)
+    stub(
+        "docker",
+        'case "$1" in\n'
+        "  ps) exit 0 ;;\n"
+        "  image) exit 1 ;;\n"
+        "esac\n",
+    )
+
+    boot_id_file = tmp_path / "boot-id"
+    boot_id_file.write_text("test-boot-id\n")
+    env = {
+        **os.environ,
+        **GIT_ENV,
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "SELF_UPDATE_HOST_MAINTENANCE": "1",
+        "SELF_UPDATE_HOST_MAINTENANCE_BOOT_ID_FILE": str(boot_id_file),
+    }
+    for var in (
+        "INVOCATION_ID",
+        "RC_SVCNAME",
+        "BRIDGE_SUPERVISED",
+        "BRIDGE_PID",
+        "DEVIN_LOCAL_CLI",
+    ):
+        env.pop(var, None)
+    return calls, env
+
+
+def _maintenance_venv(clone: Path, calls: Path) -> None:
+    bin_dir = clone / ".venv" / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    python = bin_dir / "python"
+    python.write_text(
+        "#!/bin/sh\n"
+        f'echo "python $*" >> "{calls}"\n'
+        'if [ "$1" = "-c" ]; then exit 1; fi\n'
+        'if [ "$1" = "deploy/requirements.py" ]; then\n'
+        '  if [ "$2" = "transcription" ]; then echo transpkg; else echo runtimepkg; fi\n'
+        "fi\n"
+        "exit 0\n"
+    )
+    python.chmod(0o755)
+    pip = bin_dir / "pip"
+    pip.write_text(f'#!/bin/sh\necho "pip $*" >> "{calls}"\nexit 0\n')
+    pip.chmod(0o755)
+
+
+def _mark_up_to_date(clone: Path) -> None:
+    git(clone, "fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main")
+    git(clone, "checkout", "-q", "-f", "--detach", "origin/main")
+    head = git_out(clone, "rev-parse", "HEAD")
+    (clone / ".self-update-rev").write_text(f"{head}\n")
+
+
+def test_host_maintenance_runs_when_up_to_date_and_due(deploy_clone, tmp_path: Path):
+    clone, _ = deploy_clone
+    _mark_up_to_date(clone)
+    calls, env = _maintenance_env(tmp_path)
+    _maintenance_venv(clone, calls)
+
+    result = subprocess.run(
+        ["sh", "deploy/self-update.sh", "main"],
+        cwd=clone,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = calls.read_text().splitlines() if calls.exists() else []
+    assert "apk upgrade --update-cache" in lines
+    assert (clone / ".host-maintenance-last").exists()
+
+
+def test_host_maintenance_skips_when_stamp_is_fresh(deploy_clone, tmp_path: Path):
+    clone, _ = deploy_clone
+    _mark_up_to_date(clone)
+    (clone / ".host-maintenance-last").write_text(str(int(__import__("time").time())))
+    calls, env = _maintenance_env(tmp_path)
+    _maintenance_venv(clone, calls)
+
+    result = subprocess.run(
+        ["sh", "deploy/self-update.sh", "main"],
+        cwd=clone,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "host maintenance not due" in result.stdout
+    assert not calls.exists()
+
+
+def test_host_maintenance_waits_for_deploy_to_finish(deploy_clone, tmp_path: Path):
+    clone, _ = deploy_clone
+    calls, env = _maintenance_env(tmp_path)
+    _maintenance_venv(clone, calls)
+
+    result = subprocess.run(
+        ["sh", "deploy/self-update.sh", "main"],
+        cwd=clone,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "update available:" in result.stdout
+    lines = calls.read_text().splitlines() if calls.exists() else []
+    assert not any(line.startswith("apk ") for line in lines)
+    assert not (clone / ".host-maintenance-last").exists()
+
+
+def test_host_maintenance_updates_python_cli_and_tool_packages(deploy_clone, tmp_path: Path):
+    clone, _ = deploy_clone
+    _mark_up_to_date(clone)
+    calls, env = _maintenance_env(tmp_path)
+    _maintenance_venv(clone, calls)
+
+    result = subprocess.run(
+        ["sh", "deploy/self-update.sh", "main"],
+        cwd=clone,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = calls.read_text().splitlines()
+    for expected in (
+        "apk upgrade --update-cache",
+        "python -m pip install -q --upgrade pip",
+        "devin update",
+        "uv tool upgrade --all",
+        "npm update -g",
+    ):
+        assert expected in lines
+    assert "pip install -q --upgrade runtimepkg" in lines
+
+
+def test_host_maintenance_phase_failure_does_not_block_later_phases(
+    deploy_clone, tmp_path: Path
+):
+    clone, _ = deploy_clone
+    _mark_up_to_date(clone)
+    calls, env = _maintenance_env(tmp_path)
+    _maintenance_venv(clone, calls)
+    apk = tmp_path / "maintenance-bin" / "apk"
+    apk.write_text(f'#!/bin/sh\necho "apk $*" >> "{calls}"\nexit 1\n')
+    apk.chmod(0o755)
+
+    result = subprocess.run(
+        ["sh", "deploy/self-update.sh", "main"],
+        cwd=clone,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 1
+    assert "host maintenance finished with 1 failed phase(s)" in result.stdout
+    lines = calls.read_text().splitlines()
+    assert "apk upgrade --update-cache" in lines
+    assert "devin update" in lines
+    assert "uv tool upgrade --all" in lines
+    assert "npm update -g" in lines
+
+
+
+def test_host_maintenance_does_not_run_for_check(deploy_clone, tmp_path: Path):
+    clone, _ = deploy_clone
+    _mark_up_to_date(clone)
+    calls, env = _maintenance_env(tmp_path)
+    _maintenance_venv(clone, calls)
+
+    result = subprocess.run(
+        ["sh", "deploy/self-update.sh", "--check", "main"],
+        cwd=clone,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not calls.exists()
+    assert not (clone / ".host-maintenance-last").exists()
+
+
+def test_host_maintenance_updates_transcription_when_installed(
+    deploy_clone, tmp_path: Path
+):
+    clone, _ = deploy_clone
+    _mark_up_to_date(clone)
+    calls, env = _maintenance_env(tmp_path)
+    _maintenance_venv(clone, calls)
+    python = clone / ".venv" / "bin" / "python"
+    python.write_text(
+        "#!/bin/sh\n"
+        f'echo "python $*" >> "{calls}"\n'
+        'if [ "$1" = "deploy/requirements.py" ]; then\n'
+        '  if [ "$2" = "transcription" ]; then echo transpkg; else echo runtimepkg; fi\n'
+        "fi\n"
+        "exit 0\n"
+    )
+    python.chmod(0o755)
+
+    result = subprocess.run(
+        ["sh", "deploy/self-update.sh", "main"],
+        cwd=clone,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = calls.read_text().splitlines()
+    assert "pip install -q --upgrade runtimepkg" in lines
+    assert "pip install -q --upgrade transpkg" in lines
+
+
+def test_host_maintenance_devin_update_runs_without_lock_fd(
+    deploy_clone, tmp_path: Path
+):
+    clone, _ = deploy_clone
+    _mark_up_to_date(clone)
+    calls, env = _maintenance_env(tmp_path)
+    _maintenance_venv(clone, calls)
+    devin = tmp_path / "maintenance-bin" / "devin"
+    devin.write_text(
+        "#!/bin/sh\n"
+        "if [ -e /proc/self/fd/9 ] || [ -e /dev/fd/9 ]; then open=yes; else open=no; fi\n"
+        f'echo "devin $1 fd9=$open" >> "{calls}"\n'
+    )
+    devin.chmod(0o755)
+
+    result = subprocess.run(
+        ["sh", "deploy/self-update.sh", "main"],
+        cwd=clone,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "devin update fd9=no" in calls.read_text().splitlines()
+
+
+def test_host_maintenance_recreates_running_compose_services_only(
+    deploy_clone, tmp_path: Path
+):
+    clone, _ = deploy_clone
+    _mark_up_to_date(clone)
+    calls, env = _maintenance_env(tmp_path)
+    _maintenance_venv(clone, calls)
+    project = tmp_path / "compose-project"
+    project.mkdir()
+    compose_file = project / "docker-compose.yml"
+    compose_file.write_text("services: {}\n")
+    override_file = project / "docker-compose.override.yml"
+    override_file.write_text("services: {}\n")
+    compose_files = f"{compose_file},{override_file}"
+    running = "|".join(
+        ("c1", "compose-running", "proj1", "svc1", str(project), compose_files, "False")
+    )
+    plain = "c2|plain-running|||||"
+
+    def shq(value: str) -> str:
+        return "'" + value.replace("'", "'\\''") + "'"
+
+    scan_running = " ".join(shq(value) for value in (running, plain))
+    docker = tmp_path / "maintenance-bin" / "docker"
+    docker.write_text(
+        "#!/bin/sh\n"
+        f'echo "docker $*" >> "{calls}"\n'
+        'if [ "$1" = "ps" ]; then\n'
+        '  case " $* " in\n'
+        '    *" -a "*) printf "False\\n" ;;\n'
+        f'    *) printf "%s\\n" {scan_running} ;;\n'
+        "  esac\n"
+        "  exit 0\n"
+        "fi\n"
+        'if [ "$1" = "image" ]; then exit 1; fi\n'
+        "exit 0\n"
+    )
+    docker.chmod(0o755)
+
+    result = subprocess.run(
+        ["sh", "deploy/self-update.sh", "main"],
+        cwd=clone,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = calls.read_text().splitlines()
+    pull = (
+        "docker compose --project-directory "
+        f"{project} --project-name proj1 -f {compose_file} -f {override_file} pull svc1"
+    )
+    up = (
+        "docker compose --project-directory "
+        f"{project} --project-name proj1 -f {compose_file} -f {override_file} up -d --no-deps svc1"
+    )
+    assert pull in lines
+    assert up in lines
+    assert any("label=com.docker.compose.project=proj1" in line for line in lines)
+    assert not any("plain-running" in line and "up -d" in line for line in lines)
+
+
+def test_host_maintenance_skips_multi_replica_compose_service(
+    deploy_clone, tmp_path: Path
+):
+    clone, _ = deploy_clone
+    _mark_up_to_date(clone)
+    calls, env = _maintenance_env(tmp_path)
+    _maintenance_venv(clone, calls)
+    project = tmp_path / "compose-project"
+    project.mkdir()
+    compose_file = project / "docker-compose.yml"
+    compose_file.write_text("services: {}\n")
+    running = "|".join(
+        ("c1", "compose-running", "proj1", "svc1", str(project), str(compose_file), "False")
+    )
+    docker = tmp_path / "maintenance-bin" / "docker"
+    docker.write_text(
+        "#!/bin/sh\n"
+        f'echo "docker $*" >> "{calls}"\n'
+        'if [ "$1" = "ps" ]; then\n'
+        '  case " $* " in\n'
+        '    *" -a "*) printf "False\\nFalse\\n" ;;\n'
+        f'    *) printf "%s\\n" \'{running}\' ;;\n'
+        "  esac\n"
+        "  exit 0\n"
+        "fi\n"
+        'if [ "$1" = "image" ]; then exit 1; fi\n'
+        "exit 0\n"
+    )
+    docker.chmod(0o755)
+
+    result = subprocess.run(
+        ["sh", "deploy/self-update.sh", "main"],
+        cwd=clone,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "multiple Compose replicas" in result.stdout
+    lines = calls.read_text().splitlines()
+    assert not any(" pull svc1" in line for line in lines)
+    assert not any(" up -d --no-deps svc1" in line for line in lines)
+
+
+def test_host_maintenance_skips_compose_oneoff_container(
+    deploy_clone, tmp_path: Path
+):
+    clone, _ = deploy_clone
+    _mark_up_to_date(clone)
+    calls, env = _maintenance_env(tmp_path)
+    _maintenance_venv(clone, calls)
+    project = tmp_path / "compose-project"
+    project.mkdir()
+    compose_file = project / "docker-compose.yml"
+    compose_file.write_text("services: {}\n")
+    running = "|".join(
+        ("c1", "compose-oneoff", "proj1", "svc1", str(project), str(compose_file), "True")
+    )
+    docker = tmp_path / "maintenance-bin" / "docker"
+    docker.write_text(
+        "#!/bin/sh\n"
+        f'echo "docker $*" >> "{calls}"\n'
+        'if [ "$1" = "ps" ]; then\n'
+        f"  printf '%s\\n' '{running}'\n"
+        "  exit 0\n"
+        "fi\n"
+        'if [ "$1" = "image" ]; then exit 1; fi\n'
+        "exit 0\n"
+    )
+    docker.chmod(0o755)
+
+    result = subprocess.run(
+        ["sh", "deploy/self-update.sh", "main"],
+        cwd=clone,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "one-off Compose container" in result.stdout
+    lines = calls.read_text().splitlines()
+    assert not any(" pull svc1" in line for line in lines)
+    assert not any(" up -d --no-deps svc1" in line for line in lines)
+
+
+def test_host_maintenance_skips_interpolated_compose_config(
+    deploy_clone, tmp_path: Path
+):
+    clone, _ = deploy_clone
+    _mark_up_to_date(clone)
+    calls, env = _maintenance_env(tmp_path)
+    _maintenance_venv(clone, calls)
+    project = tmp_path / "compose-project"
+    project.mkdir()
+    compose_file = project / "docker-compose.yml"
+    compose_file.write_text("services:\n  svc1:\n    image: ${SERVICE_IMAGE}\n")
+    running = "|".join(
+        ("c1", "compose-running", "proj1", "svc1", str(project), str(compose_file), "False")
+    )
+    docker = tmp_path / "maintenance-bin" / "docker"
+    docker.write_text(
+        "#!/bin/sh\n"
+        f'echo "docker $*" >> "{calls}"\n'
+        'if [ "$1" = "ps" ]; then\n'
+        f"  printf '%s\\n' '{running}'\n"
+        "  exit 0\n"
+        "fi\n"
+        'if [ "$1" = "image" ]; then exit 1; fi\n'
+        "exit 0\n"
+    )
+    docker.chmod(0o755)
+
+    result = subprocess.run(
+        ["sh", "deploy/self-update.sh", "main"],
+        cwd=clone,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "environment interpolation" in result.stdout
+    lines = calls.read_text().splitlines()
+    assert not any(" pull svc1" in line for line in lines)
+    assert not any(" up -d --no-deps svc1" in line for line in lines)
+
+
+def test_host_maintenance_pull_failure_prevents_recreation(
+    deploy_clone, tmp_path: Path
+):
+    clone, _ = deploy_clone
+    _mark_up_to_date(clone)
+    calls, env = _maintenance_env(tmp_path)
+    _maintenance_venv(clone, calls)
+    project = tmp_path / "compose-project"
+    project.mkdir()
+    compose_file = project / "docker-compose.yml"
+    compose_file.write_text("services: {}\n")
+    running = f"c1|compose-running|proj1|svc1|{project}|{compose_file}"
+    docker = tmp_path / "maintenance-bin" / "docker"
+    docker.write_text(
+        "#!/bin/sh\n"
+        f'echo "docker $*" >> "{calls}"\n'
+        'if [ "$1" = "ps" ]; then\n'
+        f"  printf '%s\\n' '{running}'\n"
+        "  exit 0\n"
+        "fi\n"
+        'case " $* " in\n'
+        '  *" pull svc1 "*) exit 1 ;;\n'
+        "esac\n"
+        'if [ "$1" = "image" ]; then exit 1; fi\n'
+        "exit 0\n"
+    )
+    docker.chmod(0o755)
+
+    result = subprocess.run(
+        ["sh", "deploy/self-update.sh", "main"],
+        cwd=clone,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 1
+    lines = calls.read_text().splitlines()
+    assert any(" pull svc1" in line for line in lines)
+    assert not any(" up -d --no-deps svc1" in line for line in lines)
+
+
+def test_host_maintenance_rebuilds_existing_moonshine_image(
+    deploy_clone, tmp_path: Path
+):
+    clone, _ = deploy_clone
+    _mark_up_to_date(clone)
+    calls, env = _maintenance_env(tmp_path)
+    _maintenance_venv(clone, calls)
+    moonshine = clone / "deploy" / "moonshine"
+    moonshine.mkdir()
+    (moonshine / "Dockerfile").write_text("FROM scratch\n")
+    docker = tmp_path / "maintenance-bin" / "docker"
+    docker.write_text(
+        "#!/bin/sh\n"
+        f'echo "docker $*" >> "{calls}"\n'
+        'if [ "$1" = "ps" ]; then exit 0; fi\n'
+        "exit 0\n"
+    )
+    docker.chmod(0o755)
+
+    result = subprocess.run(
+        ["sh", "deploy/self-update.sh", "main"],
+        cwd=clone,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = calls.read_text().splitlines()
+    assert any(
+        line.startswith("docker build --pull -q --build-arg MOONSHINE_PACKAGES_STAMP=")
+        and line.endswith(" -t moonshine-asr deploy/moonshine")
+        for line in lines
+    )
+
+
+def test_host_maintenance_skips_missing_compose_config(
+    deploy_clone, tmp_path: Path
+):
+    clone, _ = deploy_clone
+    _mark_up_to_date(clone)
+    calls, env = _maintenance_env(tmp_path)
+    _maintenance_venv(clone, calls)
+    project = tmp_path / "missing-compose-project"
+    compose_file = project / "docker-compose.yml"
+    running = f"c1|compose-running|proj1|svc1|{project}|{compose_file}"
+    docker = tmp_path / "maintenance-bin" / "docker"
+    docker.write_text(
+        "#!/bin/sh\n"
+        f'echo "docker $*" >> "{calls}"\n'
+        'if [ "$1" = "ps" ]; then\n'
+        f"  printf '%s\\n' '{running}'\n"
+        "  exit 0\n"
+        "fi\n"
+        'if [ "$1" = "image" ]; then exit 1; fi\n'
+        "exit 0\n"
+    )
+    docker.chmod(0o755)
+
+    result = subprocess.run(
+        ["sh", "deploy/self-update.sh", "main"],
+        cwd=clone,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "compose config unavailable" in result.stdout
+    lines = calls.read_text().splitlines()
+    assert not any(" pull svc1" in line for line in lines)
+    assert not any(" up -d --no-deps svc1" in line for line in lines)
+
+
+def test_openrc_deploy_refreshes_update_and_watchdog_cron_entries(
+    deploy_clone, tmp_path: Path
+):
+    clone, _ = deploy_clone
+    calls, env = _maintenance_env(tmp_path)
+    env["SELF_UPDATE_OPENRC_CRON_DIR"] = str(tmp_path / "cron")
+    (tmp_path / "cron").mkdir()
+    _maintenance_venv(clone, calls)
+    openrc = clone / "deploy" / "openrc"
+    openrc.mkdir()
+    (openrc / "telegram-devin-bridge-update").write_text("#!/bin/sh\n")
+    (openrc / "telegram-devin-bridge-watchdog").write_text("#!/bin/sh\n")
+
+    result = subprocess.run(
+        ["sh", "deploy/self-update.sh", "main"],
+        cwd=clone,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "cron" / "telegram-devin-bridge-update").exists()
+    assert (tmp_path / "cron" / "telegram-devin-bridge-watchdog").exists()
+
+
+def test_host_maintenance_requires_cron_opt_in(deploy_clone, tmp_path: Path):
+    clone, _ = deploy_clone
+    _mark_up_to_date(clone)
+    calls, env = _maintenance_env(tmp_path)
+    env.pop("SELF_UPDATE_HOST_MAINTENANCE")
+    _maintenance_venv(clone, calls)
+
+    result = subprocess.run(
+        ["sh", "deploy/self-update.sh", "main"],
+        cwd=clone,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not calls.exists()
+    assert not (clone / ".host-maintenance-last").exists()
+
+
+
+def test_host_maintenance_reboots_after_kernel_upgrade(
+    deploy_clone, tmp_path: Path
+):
+    clone, _ = deploy_clone
+    _mark_up_to_date(clone)
+    calls, env = _maintenance_env(tmp_path)
+    _maintenance_venv(clone, calls)
+    upgraded = tmp_path / "apk-upgraded"
+    apk = tmp_path / "maintenance-bin" / "apk"
+    apk.write_text(
+        "#!/bin/sh\n"
+        f'echo "apk $*" >> "{calls}"\n'
+        'if [ "$1" = "list" ]; then\n'
+        f'  if [ -f "{upgraded}" ]; then echo linux-virt-2; else echo linux-virt-1; fi\n'
+        "  exit 0\n"
+        "fi\n"
+        'if [ "$1" = "upgrade" ]; then\n'
+        f'  touch "{upgraded}"\n'
+        "fi\n"
+        "exit 0\n"
+    )
+    apk.chmod(0o755)
+
+    result = subprocess.run(
+        ["sh", "deploy/self-update.sh", "main"],
+        cwd=clone,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = calls.read_text().splitlines()
+    assert "apk upgrade --update-cache" in lines
+    assert any(line.startswith("reboot") for line in lines)
+    docker_scan = next(i for i, line in enumerate(lines) if line.startswith("docker ps --format "))
+    assert docker_scan < lines.index("apk upgrade --update-cache")
+
+
+def test_host_maintenance_defers_reboot_while_bridge_busy(
+    deploy_clone, tmp_path: Path
+):
+    clone, _ = deploy_clone
+    _mark_up_to_date(clone)
+    calls, env = _maintenance_env(tmp_path)
+    _maintenance_venv(clone, calls)
+    upgraded = tmp_path / "apk-upgraded"
+    apk = tmp_path / "maintenance-bin" / "apk"
+    apk.write_text(
+        "#!/bin/sh\n"
+        f'echo "apk $*" >> "{calls}"\n'
+        'if [ "$1" = "list" ]; then\n'
+        f'  if [ -f "{upgraded}" ]; then echo linux-virt-2; else echo linux-virt-1; fi\n'
+        "  exit 0\n"
+        "fi\n"
+        'if [ "$1" = "upgrade" ]; then\n'
+        f'  touch "{upgraded}"\n'
+        f'  touch "{clone}/.bridge-busy"\n'
+        "fi\n"
+        "exit 0\n"
+    )
+    apk.chmod(0o755)
+
+    result = subprocess.run(
+        ["sh", "deploy/self-update.sh", "main"],
+        cwd=clone,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = calls.read_text().splitlines()
+    assert "apk upgrade --update-cache" in lines
+    assert not any(line.startswith("reboot") for line in lines)
+    reboot_marker = clone / ".host-maintenance-reboot-needed"
+    assert reboot_marker.read_text().strip() == "test-boot-id"
+    assert "reboot deferred" in result.stdout
+
+
+def test_host_maintenance_pending_reboot_runs_before_other_work(
+    deploy_clone, tmp_path: Path
+):
+    clone, _ = deploy_clone
+    _mark_up_to_date(clone)
+    boot_id = "test-boot-id"
+    (clone / ".host-maintenance-reboot-needed").write_text(f"{boot_id}\n")
+    git(clone, "remote", "set-url", "origin", str(tmp_path / "missing-origin"))
+    calls, env = _maintenance_env(tmp_path)
+    _maintenance_venv(clone, calls)
+
+    result = subprocess.run(
+        ["sh", "deploy/self-update.sh", "main"],
+        cwd=clone,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = calls.read_text().splitlines() if calls.exists() else []
+    assert any(line.startswith("reboot") for line in lines)
+    assert "apk upgrade --update-cache" not in lines
+    assert not any(line.startswith("npm ") for line in lines)
+    assert not (clone / ".host-maintenance-reboot-needed").exists()
+
+
+def test_host_maintenance_defers_apk_while_busy_and_retries_when_idle(
+    deploy_clone, tmp_path: Path
+):
+    clone, _ = deploy_clone
+    _mark_up_to_date(clone)
+    calls, env = _maintenance_env(tmp_path)
+    _maintenance_venv(clone, calls)
+    npm = tmp_path / "maintenance-bin" / "npm"
+    npm.write_text(
+        "#!/bin/sh\n"
+        f'echo "npm $*" >> "{calls}"\n'
+        f'touch "{clone}/.bridge-busy"\n'
+        "exit 0\n"
+    )
+    npm.chmod(0o755)
+
+    first = subprocess.run(
+        ["sh", "deploy/self-update.sh", "main"],
+        cwd=clone,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert first.returncode == 0, first.stdout + first.stderr
+    lines = calls.read_text().splitlines()
+    assert "npm update -g" in lines
+    assert "apk upgrade --update-cache" not in lines
+    assert (clone / ".host-maintenance-apk-pending").exists()
+    assert "Alpine package maintenance deferred" in first.stdout
+
+    (clone / ".bridge-busy").unlink()
+    calls.write_text("")
+    second = subprocess.run(
+        ["sh", "deploy/self-update.sh", "main"],
+        cwd=clone,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert second.returncode == 0, second.stdout + second.stderr
+    retry_lines = calls.read_text().splitlines()
+    assert "apk upgrade --update-cache" in retry_lines
+    assert "npm update -g" not in retry_lines
+    assert not (clone / ".host-maintenance-apk-pending").exists()
+
+
+
+def test_host_maintenance_pending_reboot_requires_opt_in(
+    deploy_clone, tmp_path: Path
+):
+    clone, _ = deploy_clone
+    _mark_up_to_date(clone)
+    boot_id = "test-boot-id"
+    (clone / ".host-maintenance-reboot-needed").write_text(f"{boot_id}\n")
+    calls, env = _maintenance_env(tmp_path)
+    env["SELF_UPDATE_HOST_MAINTENANCE"] = "0"
+    _maintenance_venv(clone, calls)
+
+    result = subprocess.run(
+        ["sh", "deploy/self-update.sh", "main"],
+        cwd=clone,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = calls.read_text().splitlines() if calls.exists() else []
+    assert not any(line.startswith("reboot") for line in lines)
+    assert (clone / ".host-maintenance-reboot-needed").exists()
+
+
+def test_host_maintenance_pending_reboot_not_triggered_by_manual_update(
+    deploy_clone, tmp_path: Path
+):
+    clone, _ = deploy_clone
+    _mark_up_to_date(clone)
+    boot_id = "test-boot-id"
+    (clone / ".host-maintenance-reboot-needed").write_text(f"{boot_id}\n")
+    calls, env = _maintenance_env(tmp_path)
+    env.pop("SELF_UPDATE_HOST_MAINTENANCE")
+    env["SELF_UPDATE_FORCE"] = "1"
+    _maintenance_venv(clone, calls)
+
+    result = subprocess.run(
+        ["sh", "deploy/self-update.sh", "main"],
+        cwd=clone,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = calls.read_text().splitlines() if calls.exists() else []
+    assert not any(line.startswith("reboot") for line in lines)
+    assert (clone / ".host-maintenance-reboot-needed").exists()
+
+
+def test_host_maintenance_stale_reboot_boot_id_is_cleared(
+    deploy_clone, tmp_path: Path
+):
+    clone, _ = deploy_clone
+    _mark_up_to_date(clone)
+    (clone / ".host-maintenance-last").write_text(str(int(__import__("time").time())))
+    (clone / ".host-maintenance-reboot-needed").write_text("stale-boot-id\n")
+    calls, env = _maintenance_env(tmp_path)
+    _maintenance_venv(clone, calls)
+
+    result = subprocess.run(
+        ["sh", "deploy/self-update.sh", "main"],
+        cwd=clone,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = calls.read_text().splitlines() if calls.exists() else []
+    assert not any(line.startswith("reboot") for line in lines)
+    assert not (clone / ".host-maintenance-reboot-needed").exists()
+    assert "host maintenance not due" in result.stdout
+
+
+def test_host_maintenance_phases_do_not_inherit_update_lock(deploy_clone, tmp_path: Path):
+    clone, _ = deploy_clone
+    _mark_up_to_date(clone)
+    calls, env = _maintenance_env(tmp_path)
+    _maintenance_venv(clone, calls)
+    apk = tmp_path / "maintenance-bin" / "apk"
+    apk.write_text(
+        "#!/bin/sh\n"
+        f'echo "apk $*" >> "{calls}"\n'
+        'if [ "$1" = "upgrade" ]; then\n'
+        "  if ( :) >&9 2>/dev/null; then\n"
+        f'    echo "apk-fd9-open" >> "{calls}"\n'
+        "  else\n"
+        f'    echo "apk-fd9-closed" >> "{calls}"\n'
+        "  fi\n"
+        "fi\n"
+        "exit 0\n"
+    )
+    apk.chmod(0o755)
+
+    result = subprocess.run(
+        ["sh", "deploy/self-update.sh", "main"],
+        cwd=clone,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = calls.read_text().splitlines()
+    assert "apk-fd9-closed" in lines
+    assert "apk-fd9-open" not in lines

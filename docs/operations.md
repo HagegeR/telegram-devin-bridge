@@ -111,6 +111,34 @@ runs as the `telegram-devin` service user on root-invoked updates so the
 service's own install is refreshed rather than root's, and is bounded by
 `timeout 300` where available (detached otherwise). A missing, failing,
 or slow CLI never fails or stalls the deploy.
+
+On OpenRC hosts the bundled updater cron entry also enables daily host
+maintenance (`SELF_UPDATE_HOST_MAINTENANCE=1` by default; set it to `0` in
+`/etc/conf.d/telegram-devin-bridge` to opt out). Maintenance still uses the
+same updater lock, but only when no bridge deploy is pending or incomplete,
+at most once every 24 hours, and never for `/update` or `--check` runs. It
+refreshes the bridge Python runtime requirements, transcription requirements
+when already installed, the Devin CLI, uv tools, npm global tools, Docker
+images, and Alpine packages. Docker maintenance is compose-aware: it pulls
+and recreates only services whose containers were already running and skips
+non-compose containers instead of reconstructing arbitrary `docker run`
+invocations. Recreation is deliberately conservative: one-off jobs,
+multi-replica or otherwise ambiguous services, and compose files containing
+`$` interpolation are skipped because their original runtime context cannot
+be reconstructed safely. An existing local `moonshine-asr` image is rebuilt
+with `docker build --pull` and a daily cache-busting build argument for its
+unpinned Python-package layer; absent images are not built. Alpine packages run
+last because kernel upgrades can remove the running kernel's modules. The
+updater compares installed `linux-virt`/`linux-lts`/`linux-stable`/`linux-edge`
+package versions before and after `apk upgrade --update-cache` and reboots
+the host only when that output changes. If a local turn is in flight, Alpine
+maintenance or an already-needed reboot is deferred to a later idle
+maintenance-enabled updater run rather than interrupting the turn. Pending
+reboot markers record the Linux boot ID, so an external reboot clears the
+marker instead of causing a redundant second reboot; manual `/update` and
+opted-out cron runs do not process them. Other package updates never trigger
+a reboot. Deploys refresh both OpenRC cron entries from the checkout so
+existing hosts pick up the maintenance-enabled updater wrapper.
 The host checkout is deploy-only: local changes are discarded on purpose.
 VM installs keep the source git checkout under `BRIDGE_HOME` so `/update`
 works; unprivileged services exit and let supervise-daemon or systemd respawn

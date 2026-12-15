@@ -28,7 +28,10 @@ the Docker transcription backend or another deployment needs it).
 - `crond`: `/etc/periodic/15min/telegram-devin-bridge-update` runs
   `deploy/self-update.sh` (log `/var/log/telegram-devin-bridge-update.log`).
   The host tracks `origin/main`; a checkout of another branch for live testing
-  is reverted within 15 min unless merged.
+  is reverted within 15 min unless merged. When no deploy is pending, the
+  same entry performs daily package maintenance and reboots automatically if
+  an Alpine kernel package changed, deferring that work while a local turn is
+  busy.
 - Swap: with < 2 GB RAM keep swap partitions in `/etc/fstab` and confirm
   `/proc/swaps` after boot.
 
@@ -46,7 +49,9 @@ route), then `.venv/bin/python -m app.doctor`.
   NIC, or `NO_GATEWAY="eth1 eth2"` in `/etc/udhcpc/udhcpc.conf`. `app.doctor`
   warns on extra default routes.
 - `apk upgrade` that bumps the kernel removes the running kernel's modules:
-  Docker (overlayfs) breaks until reboot. Reboot right after such upgrades.
+  Docker (overlayfs) breaks until reboot. The maintenance updater reboots
+  automatically when a kernel package changes; reboot manually right after
+  any manual kernel upgrade.
 - Telegram never shows a second "read" checkmark for bots — not a bridge bug.
 - A rejected reaction emoji (`REACTION_INVALID`) used to abort the whole
   message; reactions are best-effort now, but only use emoji from Telegram's
