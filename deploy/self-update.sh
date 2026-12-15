@@ -147,9 +147,9 @@ run_maintenance_phase() {
   shift 2
   echo "host maintenance: $RP_NAME"
   if command -v timeout >/dev/null 2>&1; then
-    timeout "$RP_TIMEOUT" "$@" </dev/null
+    timeout "$RP_TIMEOUT" "$@" </dev/null 9>&-
   else
-    "$@" </dev/null
+    "$@" </dev/null 9>&-
   fi
 }
 

@@ -1720,3 +1720,38 @@ def test_host_maintenance_stale_reboot_boot_id_is_cleared(
     assert not any(line.startswith("reboot") for line in lines)
     assert not (clone / ".host-maintenance-reboot-needed").exists()
     assert "host maintenance not due" in result.stdout
+
+
+def test_host_maintenance_phases_do_not_inherit_update_lock(deploy_clone, tmp_path: Path):
+    clone, _ = deploy_clone
+    _mark_up_to_date(clone)
+    calls, env = _maintenance_env(tmp_path)
+    _maintenance_venv(clone, calls)
+    apk = tmp_path / "maintenance-bin" / "apk"
+    apk.write_text(
+        "#!/bin/sh\n"
+        f'echo "apk $*" >> "{calls}"\n'
+        'if [ "$1" = "upgrade" ]; then\n'
+        "  if ( :) >&9 2>/dev/null; then\n"
+        f'    echo "apk-fd9-open" >> "{calls}"\n'
+        "  else\n"
+        f'    echo "apk-fd9-closed" >> "{calls}"\n'
+        "  fi\n"
+        "fi\n"
+        "exit 0\n"
+    )
+    apk.chmod(0o755)
+
+    result = subprocess.run(
+        ["sh", "deploy/self-update.sh", "main"],
+        cwd=clone,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = calls.read_text().splitlines()
+    assert "apk-fd9-closed" in lines
+    assert "apk-fd9-open" not in lines
