@@ -37,6 +37,16 @@ if [ "$n" -le "${ZYPPER_FAILS:-0}" ]; then exit 104; fi
 exit 0
 """
 
+APT_STUB = """#!/bin/sh
+echo "apt-get $*" >> "$APT_LOG"
+[ "$1" = "install" ] || exit 0
+n=$(cat "$APT_COUNT" 2>/dev/null || echo 0)
+n=$((n + 1))
+echo "$n" > "$APT_COUNT"
+if [ "$n" -le "${APT_FAILS:-0}" ]; then exit 100; fi
+exit 0
+"""
+
 PY_STUB = """#!/bin/sh
 if [ "$1" = "-c" ]; then exit 0; fi
 if [ "$1" = "--version" ]; then echo "Python 3.14.0"; exit 0; fi
@@ -58,10 +68,16 @@ STUBS = {
 }
 
 
-def run_install(tmp_path: Path, fails: int) -> subprocess.CompletedProcess:
+def run_install(
+    tmp_path: Path, fails: int, manager: str = "zypper"
+) -> subprocess.CompletedProcess:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for name, body in STUBS.items():
+    stubs = dict(STUBS)
+    if manager == "apt-get":
+        del stubs["zypper"]
+        stubs["apt-get"] = APT_STUB
+    for name, body in stubs.items():
         stub = bin_dir / name
         stub.write_text(body)
         stub.chmod(0o755)
@@ -79,6 +95,9 @@ def run_install(tmp_path: Path, fails: int) -> subprocess.CompletedProcess:
         "ZYPPER_COUNT": str(tmp_path / "count"),
         "ZYPPER_LOG": str(tmp_path / "zypper.log"),
         "ZYPPER_FAILS": str(fails),
+        "APT_COUNT": str(tmp_path / "count"),
+        "APT_LOG": str(tmp_path / "apt.log"),
+        "APT_FAILS": str(fails),
     }
     return subprocess.run(
         ["/bin/sh", str(SCRIPT)],
@@ -108,3 +127,24 @@ def test_zypper_gives_up_after_five_failures(tmp_path: Path) -> None:
     assert result.returncode != 0
     assert (tmp_path / "count").read_text().strip() == "5"
     assert cleans(tmp_path) == 4
+
+
+def apt_attempts(tmp_path: Path) -> list[str]:
+    return (tmp_path / "apt.log").read_text().splitlines()
+
+
+def test_apt_retries_update_and_install_past_stale_mirror(tmp_path: Path) -> None:
+    result = run_install(tmp_path, fails=1, manager="apt-get")
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert apt_attempts(tmp_path) == [
+        "apt-get update",
+        "apt-get install -y python3 python3-venv python3-pip git",
+        "apt-get update",
+        "apt-get install -y python3 python3-venv python3-pip git",
+    ]
+
+
+def test_apt_gives_up_after_three_failures(tmp_path: Path) -> None:
+    result = run_install(tmp_path, fails=99, manager="apt-get")
+    assert result.returncode != 0
+    assert sum(" install " in line for line in apt_attempts(tmp_path)) == 3

@@ -77,8 +77,15 @@ case "$PKG_MANAGER" in
         apk add flock >/dev/null 2>&1 || apk add util-linux-misc
         ;;
     apt-get)
-        apt-get update
-        apt-get install -y python3 python3-venv python3-pip git
+        # Ubuntu package indexes and files can be out of sync for a few
+        # minutes during publication; refresh before each retry
+        for i in 1 2 3; do
+            apt-get update \
+                && apt-get install -y python3 python3-venv python3-pip git \
+                && break
+            [ "$i" -eq 3 ] && exit 1
+            sleep 15
+        done
         ;;
     dnf)
         dnf install -y python3 python3-pip git tar

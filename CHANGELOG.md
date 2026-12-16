@@ -60,6 +60,11 @@ and deployment update channels.
 
 ### Fixed
 
+- **VM installs ride out Ubuntu mirror publication skew**: apt-based
+  installs retry the refresh plus package install up to three times when
+  mirrors briefly serve package indexes and files that are out of sync,
+  matching the existing openSUSE mirror retry behavior.
+
 - **Running the test suite no longer restarts the host bridge or mutates
   the host Devin CLI**: the self-update flock-fallback test left real
   service-control and `devin` binaries on its PATH, so on a root OpenRC
