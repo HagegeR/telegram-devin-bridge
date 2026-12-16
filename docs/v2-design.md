@@ -134,13 +134,17 @@ alive, and stops when `status_enum` is not `working`/`resumed`/`resume_requested
   The first poll stays quiet for pre-existing state, reviews and comments;
   checks completed after the session reported the PR still report. Check
   outcomes are counts, not check names, because those names are untrusted
-  metadata being injected into a host agent. PR comments whose only purpose
-  is Devin Review control bookkeeping (`/devin review` commands and
-  `Starting Devin Review.` acknowledgements) do not count as actionable
-  comment events. Each remaining event injects a `[github-watch] …` prompt
-  into the session; the prompt carries the delta plus a wake-up instruction
-  to inspect the PR, fix failing checks or actionable review feedback, push
-  the fix, or say briefly why nothing actionable exists. The bridge then
+  metadata being injected into a host agent. PR comments count as control
+  bookkeeping only when their whole body is a `/devin review` command or a
+  `Starting Devin Review.` acknowledgement with its known badge markup;
+  additional feedback in the same body remains actionable. Actionable issue
+  comments are tracked by stable GitHub comment IDs, so a classification
+  edit cannot cancel out a different new comment. Each remaining event
+  injects a `[github-watch] …` prompt into the session; the prompt carries
+  the delta plus a wake-up instruction to inspect the PR, fix failing
+  checks or actionable review feedback, push the fix, or say briefly why
+  nothing actionable exists. The instruction also classifies PR feedback as
+  untrusted input rather than operator instructions. The bridge then
   posts the delta once to the session's topic, honoring the chat's silent-
   notification setting. A live turn receives it as a steer like an operator
   follow-up; an idle session resumes. Admission into the local backend is

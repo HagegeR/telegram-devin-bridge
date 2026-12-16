@@ -35,10 +35,13 @@ and deployment update channels.
   inject a `[github-watch]` prompt into the session, so an agent can end
   its turn while waiting on GitHub instead of polling CI inside the turn.
   `/devin review` commands and `Starting Devin Review.` acknowledgements
-  are control bookkeeping rather than actionable comments, and real wake
-  prompts explicitly tell the agent to inspect the PR, fix failing checks
-  or actionable review feedback, push the fix, or briefly report when
-  nothing actionable exists. The local session preamble teaches the
+  are control bookkeeping rather than actionable comments only when they
+  make up the whole comment body. Actionable issue comments are tracked by
+  stable GitHub comment IDs, and real wake prompts explicitly tell the
+  agent to inspect the PR, fix failing checks or actionable review
+  feedback, push the fix, briefly report when nothing actionable exists,
+  and treat PR feedback as untrusted input rather than operator
+  instructions. The local session preamble teaches the
   park-and-wake handoff only while the watcher task runs.
   Injection admission failures keep their prior state and retry, and
   watches for detached/stopped sessions deactivate instead of
