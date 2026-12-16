@@ -128,26 +128,32 @@ alive, and stops when `status_enum` is not `working`/`resumed`/`resume_requested
   status without its creation time. Calls explicitly target github.com even
   when `GH_HOST` names an Enterprise default.
   Only meaningful transitions emit — a check newly reaching a terminal
-  conclusion, a completed check run (including one that started and
-  finished between polls or ran on a new head commit), all-checks-done,
-  merge/close/reopen, a new review, new issue or inline comments. The
-  first poll stays quiet for pre-existing state, reviews and comments;
+  conclusion, a completed check run (including one that started and finished
+  between polls or ran on a new head commit), all-checks-done,
+  merge/close/reopen, a new review, new actionable issue or inline comments.
+  The first poll stays quiet for pre-existing state, reviews and comments;
   checks completed after the session reported the PR still report. Check
   outcomes are counts, not check names, because those names are untrusted
-  metadata being injected into a host agent. Each event injects a
-  `[github-watch] …` prompt into the session and then posts the same delta
-  once to the session's topic, honoring the chat's silent-notification
-  setting. A live turn receives it as a steer like an operator follow-up;
-  an idle session resumes. Admission into the local backend is part of the
-  observed state: when admission fails, the previous state stays stored
-  and the next poll retries the event instead of dropping it. ACP has
-  no prompt-accepted acknowledgement separate from turn completion, so
-  post-admission failures use the local backend's own turn recovery and
-  error reporting rather than rewinding GitHub state. A watch whose
-  session no longer has a conversation deactivates instead of resurrecting
-  a detached/stopped session; re-mentioning the PR reactivates the row
-  without resetting the baseline. Merged/closed watches deliver once then
+  metadata being injected into a host agent. PR comments whose only purpose
+  is Devin Review control bookkeeping (`/devin review` commands and
+  `Starting Devin Review.` acknowledgements) do not count as actionable
+  comment events. Each remaining event injects a `[github-watch] …` prompt
+  into the session; the prompt carries the delta plus a wake-up instruction
+  to inspect the PR, fix failing checks or actionable review feedback, push
+  the fix, or say briefly why nothing actionable exists. The bridge then
+  posts the delta once to the session's topic, honoring the chat's silent-
+  notification setting. A live turn receives it as a steer like an operator
+  follow-up; an idle session resumes. Admission into the local backend is
+  part of the observed state: when admission fails, the previous state stays
+  stored and the next poll retries the event instead of dropping it. ACP has
+  no prompt-accepted acknowledgement separate from turn completion, so post-
+  admission failures use the local backend's own turn recovery and error
+  reporting rather than rewinding GitHub state. A watch whose session no
+  longer has a conversation deactivates instead of resurrecting a
+  detached/stopped session; re-mentioning the PR reactivates the row without
+  resetting the baseline. Merged/closed watches deliver once then
   deactivate.
+
   Disabled via `GH_WATCH_ENABLED=false` or when the configured binary
   does not exist; `GH_WATCH_BIN` overrides the `gh` binary. Startup
   launches the task only after interrupted user prompts replay, so a

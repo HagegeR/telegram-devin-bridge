@@ -30,12 +30,16 @@ and deployment update channels.
   reports in its replies are recorded per session, and a background task
   polls them via `gh` every `GH_WATCH_INTERVAL_SECONDS` (default 180).
   Meaningful transitions — a check newly failing, all checks done, the PR
-  merging/closing/reopening, new reviews, new issue or inline comments —
-  post once to the session's topic (honoring silent chats) and inject
-  a `[github-watch]` prompt into the session, so an agent can end its
-  turn while waiting on GitHub instead of polling CI inside the turn;
-  the local session preamble teaches that handoff only while the watcher
-  task runs.
+  merging/closing/reopening, new reviews, new actionable issue or inline
+  comments — post once to the session's topic (honoring silent chats) and
+  inject a `[github-watch]` prompt into the session, so an agent can end
+  its turn while waiting on GitHub instead of polling CI inside the turn.
+  `/devin review` commands and `Starting Devin Review.` acknowledgements
+  are control bookkeeping rather than actionable comments, and real wake
+  prompts explicitly tell the agent to inspect the PR, fix failing checks
+  or actionable review feedback, push the fix, or briefly report when
+  nothing actionable exists. The local session preamble teaches the
+  park-and-wake handoff only while the watcher task runs.
   Injection admission failures keep their prior state and retry, and
   watches for detached/stopped sessions deactivate instead of
   resurrecting them. Check events use counts rather than

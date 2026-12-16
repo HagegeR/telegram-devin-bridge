@@ -43,6 +43,10 @@ _GH_TIMEOUT_SECONDS = 60.0
 # settled PR states that end a watch after one last delivery
 _TERMINAL_STATES = {"MERGED", "CLOSED"}
 _NO_CHECKS_ERROR = "no checks reported on the '"
+_DEVIN_REVIEW_COMMAND_RE = re.compile(
+    r"^\s*/devin\s+review(?:\s|$)", re.IGNORECASE
+)
+
 
 # gh pr checks buckets are already coarse (pass/fail/pending/skipping/cancel);
 # state churn inside "pending" (queued -> in_progress) is not an event
@@ -133,6 +137,40 @@ def _summarize_checks(checks: dict[str, object]) -> str:
     return summary
 
 
+def _review_control_comment(comment: object) -> bool:
+    if not isinstance(comment, dict):
+        return False
+    body = str(comment.get("body") or "").strip()
+    return bool(
+        _DEVIN_REVIEW_COMMAND_RE.match(body)
+        or body.lower().startswith("starting devin review.")
+    )
+
+
+def _actionable_comment_positions(comments: list[object]) -> list[int]:
+    return [
+        index
+        for index, comment in enumerate(comments)
+        if not _review_control_comment(comment)
+    ]
+
+
+def _new_comment_count(old: dict[str, Any], new: dict[str, Any]) -> int:
+    positions_new = new.get("comment_positions")
+    if not isinstance(positions_new, list):
+        return max(
+            0, int(new.get("comments") or 0) - int(old.get("comments") or 0)
+        )
+    positions_old = old.get("comment_positions")
+    if isinstance(positions_old, list):
+        return max(0, len(positions_new) - len(positions_old))
+    # States written before actionable/noise classification only carry the
+    # raw count. In append-only comment order, positions at or past that
+    # count are the comments this poll can legitimately report as new.
+    old_total = int(old.get("comments") or 0)
+    return sum(1 for position in positions_new if position >= old_total)
+
+
 def diff_pr_state(
     old: dict[str, Any],
     new: dict[str, Any],
@@ -215,10 +253,9 @@ def diff_pr_state(
     old_reviews = old.get("reviews") or []
     for review in new_reviews[len(old_reviews) :]:
         events.append(f"new review from @{review['a']}: {review['s']}")
-    comments_new = int(new.get("comments") or 0)
-    comments_old = int(old.get("comments") or 0)
-    if comments_new > comments_old:
-        events.append(f"{comments_new - comments_old} new PR comment(s)")
+    comments_new = _new_comment_count(old, new)
+    if comments_new:
+        events.append(f"{comments_new} new PR comment(s)")
     rc_new = new.get("rc_id")
     if rc_new and rc_new != old.get("rc_id"):
         events.append("new inline review comment")
@@ -335,6 +372,7 @@ class GhWatcher:
             f"repos/{watch.repo}/pulls/{watch.pr}/comments"
             "?sort=created&direction=desc&per_page=1",
         )
+        comments = view.get("comments") or []
         new_state = {
             "state": view.get("state"),
             "head": view.get("headRefOid"),
@@ -346,7 +384,8 @@ class GhWatcher:
                  "s": r.get("state", "?")}
                 for r in view.get("reviews") or []
             ],
-            "comments": len(view.get("comments") or []),
+            "comments": len(comments),
+            "comment_positions": _actionable_comment_positions(comments),
             "rc_id": (review_comments or [{}])[0].get("id"),
         }
         old_state: dict[str, Any] = json.loads(watch.state_json or "{}")
@@ -389,8 +428,15 @@ class GhWatcher:
                     watch.repo, watch.pr, watch.session_id
                 )
                 return False
+            prompt = (
+                f"{text}\n\n"
+                "Wake-up instruction: inspect the PR before replying. "
+                "Fix failing checks or actionable review feedback and push "
+                "the fix; if the event is only informational or nothing "
+                "actionable exists, say so briefly and end your turn."
+            )
             try:
-                await self.local.send_message(watch.session_id, text)
+                await self.local.send_message(watch.session_id, prompt)
             except (RuntimeError, OSError) as exc:
                 logger.warning(
                     "gh-watch inject failed for %s: %s", watch.session_id, exc
