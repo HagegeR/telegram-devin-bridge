@@ -122,10 +122,11 @@ alive, and stops when `status_enum` is not `working`/`resumed`/`resume_requested
 - GitHub PR watcher (`ghwatch.py`): emitted local events are scanned for
   `github.com/<org>/<repo>/pull/<n>` links, each (session, PR) pair is
   recorded in `gh_watches` (deduped, survives restarts), and a background
-  task polls `gh` 2.50+ every `GH_WATCH_INTERVAL_SECONDS` (default 180): three
-  calls per watch (`pr checks`, `pr view`, latest `pulls/N/comments`),
-  plus a commit-status lookup only when `gh` exports a terminal commit
-  status without its creation time and a collaborators lookup whenever
+  task polls `gh` 2.50+ every `GH_WATCH_INTERVAL_SECONDS` (default 180):
+  `pr checks`, `pr view`, and the newest inline review comments since the
+  saved cursor, paging when a poll interval contains more than one page.
+  A commit-status lookup runs only when `gh` exports a terminal commit
+  status without its creation time, and a collaborators lookup runs when
   feedback authors need trust resolution. Calls explicitly target
   github.com even when `GH_HOST` names an Enterprise default.
   Only meaningful transitions emit — a check newly reaching a terminal
@@ -138,17 +139,20 @@ alive, and stops when `status_enum` is not `working`/`resumed`/`resume_requested
   metadata being injected into a host agent. PR comments count as control
   bookkeeping only when their whole body is a `/devin review` command or a
   `Starting Devin Review.` acknowledgement with its known badge markup;
-  additional feedback in the same body remains actionable. Actionable issue
-  comments are tracked by stable GitHub comment IDs, so a classification
-  edit cannot cancel out a different new comment. Feedback authors are
-  actionable only when they are repository collaborators whose effective
-  permissions include push, maintain, or admin, or the Devin Review bot;
-  reviews, issue comments, and inline comments from anyone else are
-  recorded but do not wake the session. When the configured `gh` identity
-  lacks push access to read repository collaborators, human feedback
-  wakeups are disabled for that repository rather than failing open. Each
-  remaining event
-  injects a `[github-watch] …` prompt into the session; the prompt carries
+  additional feedback in the same body remains actionable. Issue comments
+  are tracked by stable GitHub comment IDs; novelty comes from the ID set,
+  so classification edits or later permission grants do not replay old
+  comments. Inline review comments advance a cursor only after every newer
+  comment has been classified, so an untrusted reply cannot hide trusted
+  feedback. Feedback authors are actionable only when they are repository
+  collaborators whose effective permissions include push, maintain, or
+  admin, or the Devin Review bot; reviews, issue comments, and inline
+  comments from anyone else are recorded but do not wake the session.
+  When the configured `gh` identity lacks push access to read repository
+  collaborators, human feedback wakeups are disabled for that repository
+  rather than failing open, while checks and trusted bot feedback still
+  flow. Each remaining event injects a `[github-watch] …` prompt into the
+  session; the prompt carries
   the delta plus a wake-up instruction to inspect the PR, fix failing
   checks or actionable review feedback, push the fix, or say briefly why
   nothing actionable exists. The instruction also classifies PR feedback as
