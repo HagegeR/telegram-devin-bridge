@@ -52,6 +52,12 @@ _DEVIN_REVIEW_ACK_RE = re.compile(
     r"<!--\s*devin-review-badge-end\s*-->\s*)?$",
     re.IGNORECASE | re.DOTALL,
 )
+# GitHub's review bot is not a repository collaborator, but its findings are
+# the primary review signal this watcher exists to deliver.
+_TRUSTED_FEEDBACK_BOTS = {
+    "devin-ai-integration",
+    "devin-ai-integration[bot]",
+}
 
 
 # gh pr checks buckets are already coarse (pass/fail/pending/skipping/cancel);
@@ -153,14 +159,28 @@ def _review_control_comment(comment: object) -> bool:
     )
 
 
-def _comment_refs(comments: list[object]) -> list[dict[str, object]]:
+def _author_login(value: object) -> str:
+    if not isinstance(value, dict):
+        return ""
+    author = value.get("author") or value.get("user") or {}
+    if not isinstance(author, dict):
+        return ""
+    return str(author.get("login") or "").lower()
+
+
+def _comment_refs(
+    comments: list[object], trusted_logins: set[str]
+) -> list[dict[str, object]]:
     refs = []
     for comment in comments:
         if not isinstance(comment, dict) or not comment.get("id"):
             continue
         refs.append({
             "id": str(comment["id"]),
-            "actionable": not _review_control_comment(comment),
+            "actionable": (
+                not _review_control_comment(comment)
+                and _author_login(comment) in trusted_logins
+            ),
         })
     return refs
 
@@ -276,12 +296,17 @@ def diff_pr_state(
     new_reviews = new.get("reviews") or []
     old_reviews = old.get("reviews") or []
     for review in new_reviews[len(old_reviews) :]:
-        events.append(f"new review from @{review['a']}: {review['s']}")
+        if review.get("t") is True:
+            events.append(f"new review from @{review['a']}: {review['s']}")
     comments_new = _new_comment_count(old, new)
     if comments_new:
         events.append(f"{comments_new} new PR comment(s)")
     rc_new = new.get("rc_id")
-    if rc_new and rc_new != old.get("rc_id"):
+    if (
+        rc_new
+        and rc_new != old.get("rc_id")
+        and new.get("rc_trusted") is True
+    ):
         events.append("new inline review comment")
     return events
 
@@ -365,6 +390,39 @@ class GhWatcher:
                 )
         self._last_scan = scan_end
 
+    async def _push_collaborator_logins(self, repo: str) -> set[str]:
+        try:
+            pages = await self._gh(
+                "api", "--hostname", "github.com",
+                "--paginate", "--slurp",
+                f"repos/{repo}/collaborators?permission=push&per_page=100",
+            )
+        except RuntimeError as exc:
+            message = str(exc).lower()
+            if (
+                "must have push access" in message
+                or "resource not accessible" in message
+            ):
+                logger.warning(
+                    "gh-watch collaborator lookup denied for %s; "
+                    "human feedback wakeups disabled",
+                    repo,
+                )
+                return set()
+            raise
+        users: list[object] = []
+        if isinstance(pages, list):
+            for page in pages:
+                if isinstance(page, list):
+                    users.extend(page)
+                elif isinstance(page, dict):
+                    users.append(page)
+        return {
+            str(user.get("login") or "").lower()
+            for user in users
+            if isinstance(user, dict) and user.get("login")
+        }
+
     async def _poll_watch(self, watch: GhWatch) -> None:
         try:
             checks = await self._gh(
@@ -397,6 +455,18 @@ class GhWatcher:
             "?sort=created&direction=desc&per_page=1",
         )
         comments = view.get("comments") or []
+        reviews = view.get("reviews") or []
+        latest_review_comment = (review_comments or [{}])[0]
+        trusted_logins = set(_TRUSTED_FEEDBACK_BOTS)
+        feedback_authors = {
+            _author_login(value)
+            for value in [*comments, *reviews, latest_review_comment]
+        }
+        feedback_authors.discard("")
+        if feedback_authors - trusted_logins:
+            trusted_logins.update(
+                await self._push_collaborator_logins(watch.repo)
+            )
         new_state = {
             "state": view.get("state"),
             "head": view.get("headRefOid"),
@@ -404,13 +474,20 @@ class GhWatcher:
                 _check_key(c): _check_snapshot(c) for c in checks or []
             },
             "reviews": [
-                {"a": (r.get("author") or {}).get("login", "?"),
-                 "s": r.get("state", "?")}
-                for r in view.get("reviews") or []
+                {
+                    "a": (r.get("author") or {}).get("login", "?"),
+                    "s": r.get("state", "?"),
+                    "t": _author_login(r) in trusted_logins,
+                }
+                for r in reviews
             ],
             "comments": len(comments),
-            "comment_refs": _comment_refs(comments),
-            "rc_id": (review_comments or [{}])[0].get("id"),
+            "comment_refs": _comment_refs(comments, trusted_logins),
+            "rc_id": latest_review_comment.get("id"),
+            "rc_trusted": (
+                bool(latest_review_comment.get("id"))
+                and _author_login(latest_review_comment) in trusted_logins
+            ),
         }
         old_state: dict[str, Any] = json.loads(watch.state_json or "{}")
         events = diff_pr_state(

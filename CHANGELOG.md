@@ -37,7 +37,11 @@ and deployment update channels.
   `/devin review` commands and `Starting Devin Review.` acknowledgements
   are control bookkeeping rather than actionable comments only when they
   make up the whole comment body. Actionable issue comments are tracked by
-  stable GitHub comment IDs, and real wake prompts explicitly tell the
+  stable GitHub comment IDs. Review and comment feedback wakes sessions
+  only when its author is a repository collaborator with effective push,
+  maintain, or admin permission, or the Devin Review bot; when the
+  configured `gh` identity cannot verify collaborators, human feedback
+  wakeups fail closed. Real wake prompts explicitly tell the
   agent to inspect the PR, fix failing checks or actionable review
   feedback, push the fix, briefly report when nothing actionable exists,
   and treat PR feedback as untrusted input rather than operator

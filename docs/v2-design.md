@@ -125,8 +125,9 @@ alive, and stops when `status_enum` is not `working`/`resumed`/`resume_requested
   task polls `gh` 2.50+ every `GH_WATCH_INTERVAL_SECONDS` (default 180): three
   calls per watch (`pr checks`, `pr view`, latest `pulls/N/comments`),
   plus a commit-status lookup only when `gh` exports a terminal commit
-  status without its creation time. Calls explicitly target github.com even
-  when `GH_HOST` names an Enterprise default.
+  status without its creation time and a collaborators lookup whenever
+  feedback authors need trust resolution. Calls explicitly target
+  github.com even when `GH_HOST` names an Enterprise default.
   Only meaningful transitions emit — a check newly reaching a terminal
   conclusion, a completed check run (including one that started and finished
   between polls or ran on a new head commit), all-checks-done,
@@ -139,7 +140,14 @@ alive, and stops when `status_enum` is not `working`/`resumed`/`resume_requested
   `Starting Devin Review.` acknowledgement with its known badge markup;
   additional feedback in the same body remains actionable. Actionable issue
   comments are tracked by stable GitHub comment IDs, so a classification
-  edit cannot cancel out a different new comment. Each remaining event
+  edit cannot cancel out a different new comment. Feedback authors are
+  actionable only when they are repository collaborators whose effective
+  permissions include push, maintain, or admin, or the Devin Review bot;
+  reviews, issue comments, and inline comments from anyone else are
+  recorded but do not wake the session. When the configured `gh` identity
+  lacks push access to read repository collaborators, human feedback
+  wakeups are disabled for that repository rather than failing open. Each
+  remaining event
   injects a `[github-watch] …` prompt into the session; the prompt carries
   the delta plus a wake-up instruction to inspect the PR, fix failing
   checks or actionable review feedback, push the fix, or say briefly why
