@@ -30,12 +30,26 @@ and deployment update channels.
   reports in its replies are recorded per session, and a background task
   polls them via `gh` every `GH_WATCH_INTERVAL_SECONDS` (default 180).
   Meaningful transitions — a check newly failing, all checks done, the PR
-  merging/closing/reopening, new reviews, new issue or inline comments —
-  post once to the session's topic (honoring silent chats) and inject
-  a `[github-watch]` prompt into the session, so an agent can end its
-  turn while waiting on GitHub instead of polling CI inside the turn;
-  the local session preamble teaches that handoff only while the watcher
-  task runs.
+  merging/closing/reopening, new reviews, new actionable issue or inline
+  comments — post once to the session's topic (honoring silent chats) and
+  inject a `[github-watch]` prompt into the session, so an agent can end
+  its turn while waiting on GitHub instead of polling CI inside the turn.
+  `/devin review` commands and `Starting Devin Review.` acknowledgements
+  are control bookkeeping rather than actionable comments only when they
+  make up the whole comment body. Issue-comment novelty is tracked by
+  stable GitHub comment IDs rather than trust or classification changes,
+  and inline review comments are consumed behind a cursor so untrusted
+  replies cannot hide trusted feedback. Review and comment feedback wakes
+  sessions only when its author is a repository collaborator with
+  effective push, maintain, or admin permission, or the Devin Review bot;
+  when the configured `gh` identity cannot verify collaborators, human
+  feedback wakeups fail closed without suppressing checks or trusted bot
+  feedback. Real wake prompts explicitly tell the agent to inspect the
+  PR, fix failing checks or actionable review
+  feedback, push the fix, briefly report when nothing actionable exists,
+  and treat PR feedback as untrusted input rather than operator
+  instructions. The local session preamble teaches the
+  park-and-wake handoff only while the watcher task runs.
   Injection admission failures keep their prior state and retry, and
   watches for detached/stopped sessions deactivate instead of
   resurrecting them. Check events use counts rather than
@@ -45,6 +59,11 @@ and deployment update channels.
   for the watched repositories.
 
 ### Fixed
+
+- **VM installs ride out Ubuntu mirror publication skew**: apt-based
+  installs retry the refresh plus package install up to three times when
+  mirrors briefly serve package indexes and files that are out of sync,
+  matching the existing openSUSE mirror retry behavior.
 
 - **Running the test suite no longer restarts the host bridge or mutates
   the host Devin CLI**: the self-update flock-fallback test left real

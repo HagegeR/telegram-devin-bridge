@@ -59,6 +59,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: .github/scripts/pull-image.sh python:3.12-slim
       - run: docker build -t telegram-devin-bridge .
 
   shellcheck:
@@ -70,8 +71,8 @@ jobs:
       - run: >-
           shellcheck -e SC1007 -x deploy/self-update.sh
           deploy/alpine/install.sh deploy/vm/install.sh
-          deploy/macos/install.sh
-          deploy/docker-entrypoint.sh deploy/release.sh
+          deploy/macos/install.sh deploy/docker-entrypoint.sh
+          deploy/release.sh .github/scripts/pull-image.sh
 
   linux-install:
     runs-on: ubuntu-latest
@@ -103,8 +104,7 @@ jobs:
           IMAGE: ${{ matrix.image }}
           UV_MOUNT: ${{ matrix.uv && '1' || '' }}
         run: |
-          # Docker Hub resets the odd connection: retry the pull
-          for i in 1 2 3; do docker pull -q "$IMAGE" && break; sleep 15; done
+          .github/scripts/pull-image.sh "$IMAGE"
           set -- -v "$PWD:/src:ro"
           [ -n "$UV_MOUNT" ] && set -- "$@" -v "$(command -v uv):/usr/local/bin/uv:ro"
           docker run --rm "$@" "$IMAGE" sh -c '
@@ -197,15 +197,19 @@ jobs:
   openrc:
     # deploy/self-update.sh's OpenRC restart branch is root-only; a
     # container's default root user exercises it. The tests stub
-    # rc-service/pkill, so no real service access is needed.
+    # rc-service/pkill, so no real service access is needed. Pulling the
+    # image explicitly keeps registry fallback control in this workflow;
+    # GitHub's job-container pull has no retry hook.
     runs-on: ubuntu-latest
-    container: python:3.12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: pip install --quiet pytest pytest-timeout
-      - run: >-
-          python -m pytest tests/test_self_update_channels.py
-          -k "openrc or lock_fd" --timeout=300
+      - run: .github/scripts/pull-image.sh python:3.12
+      - run: |
+          docker run --rm -v "$PWD:/src:ro" python:3.12 sh -c '
+            cp -a /src /tmp/src && cd /tmp/src &&
+            pip install --quiet pytest pytest-timeout &&
+            python -m pytest tests/test_self_update_channels.py -k "openrc or lock_fd" --timeout=300
+          '
 
   deps-audit:
     runs-on: ubuntu-latest
