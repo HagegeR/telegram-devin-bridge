@@ -890,11 +890,11 @@ class DevinClient:
                             pass
                     chunks: list[bytes] = []
                     content_size = 0
-                    async for chunk in response.aiter_bytes():
-                        content_size += len(chunk)
+                    async for part in response.aiter_bytes():
+                        content_size += len(part)
                         if content_size > 20 * 1024 * 1024:
                             return None
-                        chunks.append(chunk)
+                        chunks.append(part)
                     return b"".join(chunks), response.headers.get(
                         "content-type",
                         "application/octet-stream",
@@ -1586,8 +1586,8 @@ class TelegramClient:
                 if length > limit:
                     raise ValueError("Telegram attachments are limited to 20 MB")
             content = bytearray()
-            async for chunk in response.aiter_bytes():
-                content.extend(chunk)
+            async for part in response.aiter_bytes():
+                content.extend(part)
                 if len(content) > limit:
                     raise ValueError("Telegram attachments are limited to 20 MB")
             return bytes(content)
