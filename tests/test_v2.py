@@ -192,6 +192,26 @@ def test_extract_attachments() -> None:
     assert 'ATTACHMENT:{"url":"file:///example.txt"}' in body
 
 
+def test_extract_file_markdown_links() -> None:
+    linked = "before [spec file](file:///tmp/spec%20file.md) after"
+    body, urls = extract_attachments(linked, include_file_links=True)
+    assert body == "before spec file after"
+    assert urls == ["file:///tmp/spec%20file.md"]
+    assert extract_attachments(linked) == (linked, [])
+    assert extract_attachments(
+        "![chart](file:///tmp/chart.png)", include_file_links=True
+    ) == ("chart", ["file:///tmp/chart.png"])
+
+    for quoted in (
+        "`[spec](file:///tmp/x.txt)`",
+        "\\[spec](file:///tmp/x.txt)",
+        "```\n[spec](file:///tmp/x.txt)\n```",
+        "DETAILS: quoted log\n[spec](file:///tmp/x.txt)\nEND DETAILS",
+        "SUGGEST: x — y\n[spec](file:///tmp/x.txt)\nEND SUGGEST",
+    ):
+        assert extract_attachments(quoted, include_file_links=True) == (quoted, [])
+
+
 def test_chunk_preserves_fence_and_suffix() -> None:
     parts = chunk("```python\n" + ("x" * 100) + "\n```\n" + ("y" * 100), 80)
     assert len(parts) > 1
@@ -1848,6 +1868,46 @@ async def test_recovery_digest_excludes_attachment_replies(
     delivered = [t for t in texts if "While the bridge was restarting" not in t]
     assert any("Here is the CSV" in t for t in delivered)
     assert store.get_conversation("222").last_event_id == "e4"
+
+
+@pytest.mark.asyncio
+async def test_recovery_digest_excludes_local_file_markdown_links(
+    tmp_path: Path,
+) -> None:
+    artifact = tmp_path / "spec.md"
+    artifact.write_text("# spec\n")
+    store = Store(":memory:")
+    store.save_conversation(
+        conv_key="222", chat_id=222, thread_id=None, session_id="local:x",
+        session_url="local", title="title",
+    )
+    conversation = store.get_conversation("222")
+    assert conversation is not None
+    telegram = _FakeTelegram()
+    watcher = SessionWatcher(
+        conversation,
+        store,
+        LocalClient(cwd=str(tmp_path / "lw")),  # type: ignore[arg-type]
+        telegram,
+        settings(tmp_path),
+    )
+    covered = await watcher._deliver_digest(
+        [
+            DevinMessage("devin_message", "e1", "Reply 1", None),
+            DevinMessage(
+                "devin_message",
+                "e2",
+                f"Here is [the spec]({artifact.as_uri()})",
+                None,
+            ),
+            DevinMessage("devin_message", "e3", "Reply 3", None),
+        ],
+        SessionState("blocked", "title", None, []),
+    )
+    assert covered == {0, 2}
+    digest = str(telegram.sent[-1]["text"])
+    assert "2 replies" in digest
+    assert "Here is [the spec]" not in digest
 
 
 @pytest.mark.asyncio
@@ -8423,6 +8483,52 @@ async def test_local_file_attachment_delivers_document(tmp_path: Path) -> None:
     assert telegram.documents[0]["filename"] == "local artifact.txt"
     assert telegram.documents[0]["content"] == b"local artifact bytes"
     assert "ATTACHMENT:" not in str(telegram.sent[-1]["text"])
+
+
+@pytest.mark.asyncio
+async def test_local_file_markdown_link_delivers_document(tmp_path: Path) -> None:
+    artifact = tmp_path / "2026-12-24-consumable-qqq-sleeve-design.md"
+    artifact.write_bytes(b"# spec\n")
+    store = Store(":memory:")
+    store.save_conversation(
+        conv_key="222", chat_id=222, thread_id=None, session_id="local:x",
+        session_url="local", title="title",
+    )
+    conversation = store.get_conversation("222")
+    assert conversation is not None
+    telegram = _FakeTelegram()
+    watcher = SessionWatcher(
+        conversation,
+        store,
+        LocalClient(cwd=str(tmp_path / "lw")),  # type: ignore[arg-type]
+        telegram,
+        settings(tmp_path),
+    )
+    await watcher._deliver(
+        DevinMessage(
+            "devin_message",
+            "local-file-link",
+            "Spec updated, self-reviewed, and committed as `9b0814d`: "
+            "`docs/superpowers/specs/2026-12-24-consumable-qqq-sleeve-design.md` "
+            f"[2026-12-24-consumable-qqq-sleeve-design.md]({artifact.as_uri()})\n\n"
+            "Please review it before I create the implementation plan.\n\n"
+            "OPTIONS: Approve spec | Revise spec",
+            None,
+        ),
+        SessionState("finished", "title", None, []),
+    )
+    assert telegram.documents[0]["filename"] == artifact.name
+    assert telegram.documents[0]["content"] == b"# spec\n"
+    sent_text = str(telegram.sent[-1]["text"])
+    assert "2026-12-24-consumable-qqq-sleeve-design.md" in sent_text
+    assert "file://" not in sent_text
+    assert "OPTIONS:" not in sent_text
+    markup = cast(dict[str, object], telegram.sent[-1]["reply_markup"])
+    keyboard = cast(list[list[dict[str, str]]], markup["inline_keyboard"])
+    assert [button["text"] for row in keyboard for button in row] == [
+        "Approve spec",
+        "Revise spec",
+    ]
 
 
 @pytest.mark.asyncio
