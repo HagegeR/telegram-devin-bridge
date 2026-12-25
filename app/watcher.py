@@ -732,7 +732,10 @@ class SessionWatcher:
         reply_to_message_id: int | None = None,
         react_message_id: int | None = None,
     ) -> None:
-        body, attachment_urls = extract_attachments(message.message)
+        body, attachment_urls = extract_attachments(
+            message.message,
+            include_file_links=is_local(self.conversation.session_id),
+        )
         metadata_urls = set(attachment_urls)
         body, options, multi = extract_options(body)
         body, controls = extract_controls(body)
@@ -1071,7 +1074,10 @@ class SessionWatcher:
         covered: set[int] = set()
         urgent = False
         for index, message in enumerate(messages):
-            stripped, attachment_urls = extract_attachments(message.message)
+            stripped, attachment_urls = extract_attachments(
+                message.message,
+                include_file_links=is_local(self.conversation.session_id),
+            )
             body, options, _multi = extract_options(stripped)
             body, controls = extract_controls(body)
             urgent = urgent or "urgent" in controls

@@ -404,7 +404,13 @@ Loop every `DEVIN_POLL_SECONDS` (default 3):
     `LOCAL_SYSTEM_PREAMBLE` (the cloud preamble, except the rich-result
     paragraph), which teaches the agent to write the file and emit
     `ATTACHMENT:{"url":"file:///absolute/path"}` on its own line rather
-    than sending only a host path or `<ref_file>` citation. When
+    than relying on a host path, `<ref_file>` citation, or Markdown file
+    link. Since the CLI can render `<ref_file>` citations as Markdown
+    `file://` links before the bridge sees them, the watcher also
+    recognizes those links in local replies. Outside code fences, inline
+    code, and `DETAILS:`/`SUGGEST:` bodies it queues the target through
+    the same local-file download path and replaces the link with its
+    visible label; cloud replies are unchanged. When
     `GH_WATCH_ENABLED` is on, the local preamble also teaches that a
     reported GitHub pull-request URL is watched and the agent can end
     its turn instead of polling CI/review; `preamble_for_platform`
