@@ -4372,6 +4372,7 @@ class Bridge:
                 language,
                 fast=self.settings.whisper_cpp_fast,
                 extra_args=self.settings.whisper_cpp_extra_argv,
+                allowed_languages=self.settings.transcription_allowed_language_set,
             )
         if self.settings.transcription_backend == "command":
             return await transcribe_command(

@@ -90,6 +90,7 @@ enables the `api` backend (any OpenAI-compatible `/v1` endpoint via
 | `TRANSCRIPTION_BACKEND` | no | `api` | `api` / `local` / `whispercpp` / `command` / `docker` |
 | `TRANSCRIPTION_MODEL` | no | `whisper-1` | `api` model, or the faster-whisper size for `local`. |
 | `TRANSCRIPTION_LANGUAGE` | no | auto-detect | Force a language, e.g. `en`. Per-user override: `/lang`. |
+| `TRANSCRIPTION_ALLOWED_LANGUAGES` | no | empty | Comma-separated whisper.cpp auto-detection allowlist, e.g. `en,fr,he`; empty accepts any detected language. Explicit forced/per-user languages bypass this detection guard. |
 | `TRANSCRIPTION_COMMAND` | `command` | unset | Any argv; root-only, not settable via the admin API. |
 | `TRANSCRIPTION_DOCKER_IMAGE` | `docker` | unset | Validated image reference; root-only (it picks the code that runs). |
 | `TRANSCRIPTION_DOCKER_MEMORY` | no | `400m` | Admin-settable. |
@@ -106,6 +107,13 @@ enables the `api` backend (any OpenAI-compatible `/v1` endpoint via
   Models `tiny` (~75 MB), `base` (~150 MB, recommended on CPU), `small`
   (~500 MB), `medium`, `large-v3`; the first request downloads the model.
 - **`whispercpp`** — for musl/Alpine hosts where faster-whisper has no wheels.
+  With auto detection and `TRANSCRIPTION_ALLOWED_LANGUAGES` set, the bridge
+  watches whisper.cpp's detection line and stops the process before decoding
+  when the detected language is outside the list; the message then follows the
+  normal transcription-failure path and arrives as a raw attachment. If the
+  expected detection line never appears, transcription fails closed the same
+  way rather than bypassing the allowlist. `/lang` values are validated against
+  Whisper's supported language codes.
   Build it on the host:
 
   ```bash

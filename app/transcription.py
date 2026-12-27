@@ -7,11 +7,12 @@ import contextlib
 import io
 import logging
 import os
+import re
 import signal
 import subprocess
 import tempfile
 import wave
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,22 @@ _AUDIO_SUFFIXES = frozenset({
 # Demuxers ffmpeg may pick when probing untrusted media; excludes playlist-like
 # demuxers (hls, concat, ...) that dereference external file:/http: references.
 _FFMPEG_FORMATS = "ogg,mp3,mov,mp4,m4a,aac,wav,flac,matroska,webm"
+
+# whisper.cpp's supported language codes (src/whisper.cpp g_lang). Keep this
+# synchronized with the binary family the backend shells out to.
+WHISPER_LANGUAGE_CODES = frozenset({
+    "en", "zh", "de", "es", "ru", "ko", "fr", "ja", "pt", "tr",
+    "pl", "ca", "nl", "ar", "sv", "it", "id", "hi", "fi", "vi",
+    "he", "uk", "el", "ms", "cs", "ro", "da", "hu", "ta", "no",
+    "th", "ur", "hr", "bg", "lt", "la", "mi", "ml", "cy", "sk",
+    "te", "fa", "lv", "bn", "sr", "az", "sl", "kn", "et", "mk",
+    "br", "eu", "is", "hy", "ne", "mn", "bs", "kk", "sq", "sw",
+    "gl", "mr", "pa", "si", "km", "sn", "yo", "so", "af", "oc",
+    "ka", "be", "tg", "sd", "gu", "am", "yi", "lo", "uz", "fo",
+    "ht", "ps", "tk", "nn", "mt", "sa", "lb", "my", "bo", "tl",
+    "mg", "as", "tt", "haw", "ln", "ha", "ba", "jw", "su", "yue",
+})
+_DETECTED_LANGUAGE_RE = re.compile(rb"auto-detected language: ([a-z]{2,3})\b")
 
 def _suffix(filename: str) -> str:
     suffix = Path(filename).suffix.lower()
@@ -134,12 +151,16 @@ async def _reap(process: asyncio.subprocess.Process) -> None:
 
 
 async def _read_capped(
-    stream: asyncio.StreamReader, process: asyncio.subprocess.Process
+    stream: asyncio.StreamReader,
+    process: asyncio.subprocess.Process,
+    on_chunk: Callable[[bytes], bool] | None = None,
 ) -> bytes | None:
     # Past the cap: kill, but keep draining so the pipe reaches EOF and wait()
     # can complete.
     buffer = bytearray()
     while chunk := await stream.read(65536):
+        if on_chunk is not None and not on_chunk(chunk):
+            _kill(process)
         if buffer is None:
             continue
         buffer += chunk
@@ -151,21 +172,37 @@ async def _read_capped(
 
 async def _communicate(
     process: asyncio.subprocess.Process,
-) -> tuple[bytes, bytes]:
+    on_stderr_chunk: Callable[[bytes], bool] | None = None,
+) -> tuple[bytes, bytes, bool]:
     assert process.stdout is not None and process.stderr is not None
+    stderr_rejected = False
+
+    def inspect_stderr(chunk: bytes) -> bool:
+        nonlocal stderr_rejected
+        assert on_stderr_chunk is not None
+        accepted = on_stderr_chunk(chunk)
+        stderr_rejected = stderr_rejected or not accepted
+        return accepted
+
     stdout, stderr = await asyncio.gather(
-        _read_capped(process.stdout, process), _read_capped(process.stderr, process)
+        _read_capped(process.stdout, process),
+        _read_capped(
+            process.stderr,
+            process,
+            inspect_stderr if on_stderr_chunk is not None else None,
+        ),
     )
     await process.wait()
     if stdout is None or stderr is None:
         raise ValueError("output limit exceeded")
-    return stdout, stderr
+    return stdout, stderr, stderr_rejected
 
 
 async def _run_whispercpp_command(
     *args: str,
     stdin_path: Path | None = None,
     env: dict[str, str] | None = None,
+    on_stderr_chunk: Callable[[bytes], bool] | None = None,
 ) -> bytes | None:
     try:
         stdin = os.open(stdin_path, os.O_RDONLY) if stdin_path is not None else None
@@ -185,7 +222,9 @@ async def _run_whispercpp_command(
         logger.warning("command transcription failed", exc_info=True)
         return None
     try:
-        stdout, stderr = await asyncio.wait_for(_communicate(process), _TIMEOUT)
+        stdout, stderr, stderr_rejected = await asyncio.wait_for(
+            _communicate(process, on_stderr_chunk), _TIMEOUT
+        )
     except (TimeoutError, ValueError) as exc:
         logger.warning("command transcription aborted (%s): %s", exc, args[0])
         await _reap(process)
@@ -193,6 +232,8 @@ async def _run_whispercpp_command(
     except asyncio.CancelledError:
         await _reap(process)
         raise
+    if stderr_rejected:
+        return None
     if process.returncode != 0:
         logger.warning(
             "command transcription failed (exit %s): %s",
@@ -248,6 +289,8 @@ def whispercpp_args(
     duration_seconds: float | None,
     fast: bool,
     extra_args: Sequence[str],
+    *,
+    log_language: bool = False,
 ) -> list[str]:
     args = [
         binary,
@@ -256,10 +299,10 @@ def whispercpp_args(
         "-f",
         str(wav_path),
         "-nt",
-        "-np",
-        "-l",
-        language or "auto",
     ]
+    if not log_language:
+        args.append("-np")
+    args += ["-l", language or "auto"]
     if fast:
         args += ["-bs", "1", "-bo", "1"]
         # the encoder always processes a 30 s window (audio ctx 1500);
@@ -269,8 +312,39 @@ def whispercpp_args(
             ctx = min(1500, int(duration_seconds / 30 * 1500) + 128)
             if ctx < 1500:
                 args += ["-ac", str(ctx)]
-    args += list(extra_args)
+    # Language validation needs stderr detection logs; an explicit no-prints
+    # extra flag would silently disable them.
+    args += [
+        arg
+        for arg in extra_args
+        if not log_language or arg not in {"-np", "--no-prints"}
+    ]
     return args
+
+
+class _LanguageGuard:
+    # shortcut: whisper-cli exposes early detection only as a stderr log line;
+    # upgrade if it grows a machine-readable language event.
+    def __init__(self, allowed_languages: frozenset[str]) -> None:
+        self.allowed_languages = allowed_languages
+        self.detected: str | None = None
+        self.tail = b""
+
+    def __call__(self, chunk: bytes) -> bool:
+        if self.detected is not None:
+            return self.detected in self.allowed_languages
+        data = self.tail + chunk
+        self.tail = data[-128:]
+        match = _DETECTED_LANGUAGE_RE.search(data)
+        if match is None:
+            return True
+        self.detected = match[1].decode().casefold()
+        if self.detected in self.allowed_languages:
+            return True
+        logger.info(
+            "whisper.cpp language %s rejected by allowlist", self.detected
+        )
+        return False
 
 
 async def transcribe_whispercpp(
@@ -282,6 +356,7 @@ async def transcribe_whispercpp(
     *,
     fast: bool = True,
     extra_args: Sequence[str] = (),
+    allowed_languages: frozenset[str] = frozenset(),
 ) -> str | None:
     if not await _acquire_slot():
         return None
@@ -292,6 +367,10 @@ async def transcribe_whispercpp(
             input_path.write_bytes(content)
             if not await _to_wav16k(input_path, wav_path):
                 return None
+            validate_language = bool(allowed_languages) and (
+                not language or language.casefold() == "auto"
+            )
+            guard = _LanguageGuard(allowed_languages) if validate_language else None
             stdout = await _run_whispercpp_command(
                 *whispercpp_args(
                     binary,
@@ -301,9 +380,14 @@ async def transcribe_whispercpp(
                     _wav_duration_seconds(wav_path),
                     fast,
                     extra_args,
-                )
+                    log_language=validate_language,
+                ),
+                on_stderr_chunk=guard,
             )
             if stdout is None:
+                return None
+            if guard is not None and guard.detected is None:
+                logger.warning("whisper.cpp language detection was unavailable")
                 return None
     except OSError:
         logger.warning("whisper.cpp transcription failed", exc_info=True)

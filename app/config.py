@@ -81,7 +81,7 @@ class Settings(BaseSettings):
         # WHISPER_CPP_MODEL and DEVIN_LOCAL_CLI are deliberately excluded: each
         # picks the program that runs (exec vector). Root-only, never settable.
         "TRANSCRIPTION_BACKEND,TRANSCRIPTION_MODEL,TRANSCRIPTION_LANGUAGE,"
-        "TRANSCRIPTION_DOCKER_MEMORY,"
+        "TRANSCRIPTION_ALLOWED_LANGUAGES,TRANSCRIPTION_DOCKER_MEMORY,"
         "WHISPER_CPP_FAST,WHISPER_CPP_EXTRA_ARGS,"
         "TELEGRAM_NOTIFICATION_MODE,"
         "TELEGRAM_FREE_RESPONSE_CHATS,TELEGRAM_ALLOWED_CHAT_IDS,"
@@ -100,6 +100,7 @@ class Settings(BaseSettings):
     transcription_backend: str = "api"
     transcription_model: str = "whisper-1"
     transcription_language: str | None = None
+    transcription_allowed_languages: str = ""
     whisper_cpp_bin: str = "whisper-cli"
     whisper_cpp_model: str = "/opt/whisper.cpp/models/ggml-base.en.bin"
     transcription_command: str = ""
@@ -236,6 +237,18 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def validate_transcription_allowed_languages(self) -> "Settings":
+        from app.transcription import WHISPER_LANGUAGE_CODES
+
+        unknown = self.transcription_allowed_language_set - WHISPER_LANGUAGE_CODES
+        if unknown:
+            raise ValueError(
+                "transcription_allowed_languages has unknown Whisper language "
+                f"codes: {', '.join(sorted(unknown))}"
+            )
+        return self
+
+    @model_validator(mode="after")
     def validate_whisper_cpp_extra_args(self) -> "Settings":
         try:
             tokens = shlex.split(self.whisper_cpp_extra_args)
@@ -302,6 +315,14 @@ class Settings(BaseSettings):
             site.strip().casefold()
             for site in self.crawl_sites.split(",")
             if site.strip()
+        )
+
+    @property
+    def transcription_allowed_language_set(self) -> frozenset[str]:
+        return frozenset(
+            code.strip().casefold()
+            for code in self.transcription_allowed_languages.split(",")
+            if code.strip()
         )
 
     @property

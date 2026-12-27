@@ -8848,14 +8848,17 @@ async def test_whispercpp_transcription_backend(
 ) -> None:
     voice = {**message("caption"), "text": None, "voice": {"file_id": "voice-1"}}
 
+    allowed_languages: list[object] = []
+
     async def transcribe(
         _content: bytes,
         _filename: str,
         _binary: str,
         _model: str,
         _language: str | None,
-        **_: object,
+        **kwargs: object,
     ) -> str | None:
+        allowed_languages.append(kwargs.get("allowed_languages"))
         return "hello whispercpp"
 
     telegram = _FakeTelegram()
@@ -8864,6 +8867,7 @@ async def test_whispercpp_transcription_backend(
         settings(
             tmp_path,
             transcription_backend="whispercpp",
+            transcription_allowed_languages="en,fr,he",
             telegram_attach_voice=False,
         ),
         Store(":memory:"),
@@ -8874,6 +8878,7 @@ async def test_whispercpp_transcription_backend(
     await runtime.handle_message(voice)
     assert "Voice note transcript:" in devin.created[0]
     assert "hello whispercpp" in devin.created[0]
+    assert allowed_languages == [frozenset({"en", "fr", "he"})]
     assert "✍" in telegram.reactions
     await runtime.shutdown()
 
@@ -8958,6 +8963,12 @@ async def test_per_user_voice_transcription_language(
     assert languages[-1] == "en"
 
     await handle_command(runtime, message("/lang english!"), "/lang english!")
+    assert telegram.sent[-1]["text"] == (
+        "Usage: /lang <code|auto|off> (e.g. /lang he)"
+    )
+    assert store.get_setting("lang:111") is None
+
+    await handle_command(runtime, message("/lang zz"), "/lang zz")
     assert telegram.sent[-1]["text"] == (
         "Usage: /lang <code|auto|off> (e.g. /lang he)"
     )

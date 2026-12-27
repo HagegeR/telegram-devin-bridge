@@ -562,6 +562,158 @@ def test_admin_allowlist_excludes_exec_vectors(tmp_path: Path) -> None:
     assert "TRANSCRIPTION_COMMAND" not in config.admin_env_keys
 
 
+def test_transcription_allowed_languages_config(tmp_path: Path) -> None:
+    config = _config(
+        tmp_path, transcription_allowed_languages="en, fr, HE"
+    )
+    assert config.transcription_allowed_language_set == frozenset({"en", "fr", "he"})
+    assert "TRANSCRIPTION_ALLOWED_LANGUAGES" in config.admin_env_keys
+
+    with pytest.raises(ValueError, match="transcription_allowed_languages"):
+        _config(tmp_path, transcription_allowed_languages="en,zz")
+
+
+def test_language_guard_handles_split_detection() -> None:
+    guard = transcription._LanguageGuard(frozenset({"en", "fr", "he"}))
+    assert guard(b"noise auto-detected lan")
+    assert guard(b"guage: fr (p = 0.8)\n") is True
+
+    rejected = transcription._LanguageGuard(frozenset({"en", "fr", "he"}))
+    assert rejected(b"whisper_full_with_state: auto-detected language: es (p = 0.8)") is False
+    assert rejected(b"later output") is False
+
+
+@pytest.mark.asyncio
+async def test_run_whispercpp_command_stderr_rejection_kills_process(
+    tmp_path: Path,
+) -> None:
+    marker = tmp_path / "decode-started"
+    script = (
+        "import sys,time;"
+        "sys.stderr.write('auto-detected language: es (p = 0.8)\n');"
+        "sys.stderr.flush();"
+        "time.sleep(2);"
+        "open(sys.argv[1],'w').close()"
+    )
+    assert (
+        await transcription._run_whispercpp_command(
+            sys.executable,
+            "-c",
+            script,
+            str(marker),
+            on_stderr_chunk=lambda chunk: b"auto-detected language: es" not in chunk,
+        )
+        is None
+    )
+    assert not marker.exists()
+
+
+@pytest.mark.asyncio
+async def test_transcribe_whispercpp_language_guard_wiring(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_ffmpeg(input_path: Path, wav_path: Path) -> bool:
+        with wave.open(str(wav_path), "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(16000)
+            wav.writeframes(b"\x00\x00" * 160)
+        return True
+
+    calls: list[tuple[tuple[str, ...], dict[str, object]]] = []
+
+    async def fake_run(*args: str, **kwargs: object) -> bytes:
+        calls.append((args, kwargs))
+        callback = kwargs.get("on_stderr_chunk")
+        if callback is not None:
+            assert callable(callback)
+            assert callback(b"auto-detected language: en (p = 0.8)") is True
+        return b"ok"
+
+    monkeypatch.setattr(transcription, "_to_wav16k", fake_ffmpeg)
+    monkeypatch.setattr(transcription, "_run_whispercpp_command", fake_run)
+    allowed = frozenset({"en", "fr", "he"})
+    assert await transcription.transcribe_whispercpp(
+        b"audio",
+        "voice.ogg",
+        "whisper-cli",
+        "model.bin",
+        None,
+        allowed_languages=allowed,
+    ) == "ok"
+    auto_args, auto_kwargs = calls[-1]
+    assert "-np" not in auto_args
+    assert callable(auto_kwargs["on_stderr_chunk"])
+
+    assert await transcription.transcribe_whispercpp(
+        b"audio",
+        "voice.ogg",
+        "whisper-cli",
+        "model.bin",
+        "fr",
+        allowed_languages=allowed,
+    ) == "ok"
+    explicit_args, explicit_kwargs = calls[-1]
+    assert "-np" in explicit_args
+    assert explicit_kwargs["on_stderr_chunk"] is None
+
+
+@pytest.mark.asyncio
+async def test_transcribe_whispercpp_language_validation_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_ffmpeg(input_path: Path, wav_path: Path) -> bool:
+        wav_path.write_bytes(b"not-a-wave")
+        return True
+
+    async def fake_run(*args: str, **kwargs: object) -> bytes:
+        return b"transcribed without observing detection"
+
+    monkeypatch.setattr(transcription, "_to_wav16k", fake_ffmpeg)
+    monkeypatch.setattr(transcription, "_run_whispercpp_command", fake_run)
+    assert (
+        await transcription.transcribe_whispercpp(
+            b"audio",
+            "voice.ogg",
+            "whisper-cli",
+            "model.bin",
+            None,
+            allowed_languages=frozenset({"en", "fr", "he"}),
+        )
+        is None
+    )
+
+
+def test_whispercpp_args_language_logging() -> None:
+    args = transcription.whispercpp_args(
+        "whisper-cli",
+        "model.bin",
+        Path("audio.wav"),
+        None,
+        11.0,
+        True,
+        (),
+        log_language=True,
+    )
+    assert "-np" not in args
+
+
+def test_whispercpp_args_language_logging_strips_no_prints_extra() -> None:
+    args = transcription.whispercpp_args(
+        "whisper-cli",
+        "model.bin",
+        Path("audio.wav"),
+        None,
+        11.0,
+        True,
+        ("--no-prints", "-np", "-tr"),
+        log_language=True,
+    )
+    assert "-np" not in args
+    assert "--no-prints" not in args
+    assert "-tr" in args
+
+
 def test_whispercpp_args_fast_short_clip() -> None:
     args = transcription.whispercpp_args(
         "whisper-cli",
