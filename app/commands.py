@@ -28,6 +28,7 @@ from app.local import (
     sort_models,
 )
 from app.store import Conversation, HistoryEntry, Store
+from app.transcription import WHISPER_LANGUAGE_CODES
 
 SYSTEM_PREAMBLE = (
     "You are chatting with a user over Telegram via a bridge. Keep replies concise. "
@@ -1009,7 +1010,7 @@ async def handle_command(
         elif value in {"off", "default"}:
             runtime.store.delete_setting(key)
             text = "Voice language reset to default."
-        elif re.fullmatch(r"[a-z]{2,3}|auto", value):
+        elif value == "auto" or value in WHISPER_LANGUAGE_CODES:
             runtime.store.set_setting(key, value)
             text = f"Voice language set to {value}."
         else:

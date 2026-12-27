@@ -10,6 +10,15 @@ and deployment update channels.
 
 ### Added
 
+- Voice-language guardrails for whisper.cpp transcription:
+  `TRANSCRIPTION_ALLOWED_LANGUAGES=en,fr,he` validates auto-detected speech
+  against an operator allowlist and stops whisper.cpp before decoding when the
+  detected language is outside it, so the turn falls back to the raw audio
+  attachment instead of producing a garbage transcript. Missing detection
+  output fails closed rather than bypassing the allowlist. `/lang` now validates
+  language codes against Whisper's supported set instead of accepting any
+  two/three-letter input.
+
 - **Daily host package maintenance on OpenRC**: when no bridge deploy is
   pending, the existing 15-minute updater now refreshes the bridge Python
   environment, Devin CLI, uv tools, npm global tools, running
