@@ -314,7 +314,41 @@ def extract_options(text: str) -> tuple[str, list[str], bool]:
     return "\n".join(lines[:index]).rstrip(), options, match.group(1) == "+"
 
 
-def extract_attachments(text: str) -> tuple[str, list[str]]:
+_FILE_MARKDOWN_LINK = re.compile(r"!?\[([^\[\]\n]+)\]\((file://[^\s()\n]+)\)")
+_INLINE_CODE_RE = re.compile(r"((`+)(?:(?!\2).)+\2)")
+
+
+def _extract_file_markdown_links(line: str, urls: list[str]) -> tuple[str, bool]:
+    changed = False
+
+    def extract_prose(prose: str) -> str:
+        def replacement(match: re.Match[str]) -> str:
+            nonlocal changed
+            if match.start() > 0 and prose[match.start() - 1] == "\\":
+                return match.group(0)
+            url = match.group(2)
+            if url not in urls:
+                urls.append(url)
+            changed = True
+            return match.group(1)
+
+        return _FILE_MARKDOWN_LINK.sub(replacement, prose)
+
+    output: list[str] = []
+    cursor = 0
+    for span in _INLINE_CODE_RE.finditer(line):
+        output.append(extract_prose(line[cursor : span.start()]))
+        output.append(span.group(0))
+        cursor = span.end()
+    output.append(extract_prose(line[cursor:]))
+    return "".join(output), changed
+
+
+def extract_attachments(
+    text: str,
+    *,
+    include_file_links: bool = False,
+) -> tuple[str, list[str]]:
     pattern = re.compile(r"ATTACHMENT:(\{.*\})")
     urls: list[str] = []
     found = False
@@ -367,6 +401,9 @@ def extract_attachments(text: str) -> tuple[str, list[str]]:
             continue
         match = pattern.fullmatch(stripped)
         if match is None:
+            if include_file_links:
+                line, extracted = _extract_file_markdown_links(line, urls)
+                found = found or extracted
             remaining.append(line)
             continue
         found = True

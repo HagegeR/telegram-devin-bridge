@@ -60,6 +60,15 @@ and deployment update channels.
 
 ### Fixed
 
+- **Local file citations arrive as files**: the Devin CLI renders inline
+  `<ref_file>` citations as Markdown `file://` links, which Telegram
+  cannot open. Local-session watchers now recognize those links outside
+  code or quoted content, read the host file through the existing local
+  attachment safeguards, and deliver it through the normal document,
+  photo, or HTML Open-button pipeline while replacing the link with its
+  visible label. The local preamble now explicitly says not to rely on
+  Markdown file links; cloud attachment behavior is unchanged.
+
 - **VM installs ride out Ubuntu mirror publication skew**: apt-based
   installs retry the refresh plus package install up to three times when
   mirrors briefly serve package indexes and files that are out of sync,

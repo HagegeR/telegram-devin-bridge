@@ -76,9 +76,10 @@ LOCAL_SYSTEM_PREAMBLE = SYSTEM_PREAMBLE.replace(
     "answer, put "
     '`ATTACHMENT:{"url":"file:///absolute/path/report.html"}` '
     "on its own line; the bridge sends the file, serving HTML with an Open "
-    "button. Never send only a host path, `<ref_file>` citation, or "
-    "workspace-relative path for a user-facing file; Telegram users cannot "
-    "open files on the bridge host. Keep attached files under 50 MB. ",
+    "button. Never rely on a host path, `<ref_file>` citation, "
+    "workspace-relative path, or Markdown `file://` link for a user-facing "
+    "file; Telegram users cannot open files on the bridge host. Keep "
+    "attached files under 50 MB. ",
 ).replace(
     "\n\nUser message: ",
     _GH_WATCH_PREAMBLE + "\n\nUser message: ",
