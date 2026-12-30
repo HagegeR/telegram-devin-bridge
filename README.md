@@ -23,7 +23,7 @@ Each DM or forum topic gets its own Devin session; replies stream back as rich T
 - **Media in both directions** — photos, documents, voice, audio, and video up to 20 MB are uploaded to Devin; artifacts come back as photos or files.
 - **Voice transcription** — Whisper API, faster-whisper, whisper.cpp, an external command, or a bounded Docker sidecar (e.g. Moonshine).
 - **Chat-app behavior** — turn debounce, per-user rate limiting, typing indicators and drafts, queued turns while Devin is busy.
-- **Access control** — user/chat allowlists, admin approval flow, per-chat free-response mode.
+- **Access control** — user/chat allowlists, admin approval flow, a narrower local-session operator role, per-chat free-response mode.
 - **Ops built in** — diagnostics endpoint, narrow HTTP admin API, notifications webhook, and `/update` self-updates from Telegram.
 - **Deploy anywhere** — webhook behind Tailscale Funnel/HTTPS, or long polling with no public URL at all; OpenRC, systemd, launchd (macOS), Windows, Docker, and Fly.io supported.
 

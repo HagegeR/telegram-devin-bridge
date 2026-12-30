@@ -883,7 +883,7 @@ async def test_revoke_command(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_retry_command(tmp_path: Path) -> None:
     # /retry resends the last user text on the active session — and, like
-    # every local-session control, is admin-gated on /platform local
+    # every local-session control, is operator-gated on /platform local
     store = Store(":memory:")
     store.save_conversation(
         conv_key="222",
@@ -928,13 +928,27 @@ async def test_retry_command(tmp_path: Path) -> None:
     local_store.update_conversation("222", "local:x", last_user_text="again")
     local_telegram = _FakeTelegram()
     local_runtime = Bridge(
-        settings(tmp_path, telegram_admin_user_ids="900"),
+        settings(
+            tmp_path,
+            telegram_admin_user_ids="900",
+            telegram_local_user_ids="777",
+            telegram_allowed_users="111,777,900",
+        ),
         local_store,
         _FakeDevin(),
         local_telegram,  # type: ignore[arg-type]
     )
     await handle_command(local_runtime, message("/retry", user_id=111), "/retry")
-    assert "admins only" in local_telegram.sent[-1]["text"]
+    assert "local operators only" in local_telegram.sent[-1]["text"]
+    sent: list[tuple[str, str]] = []
+
+    async def fake_local_send(session_id: str, text: str) -> None:
+        sent.append((session_id, text))
+
+    local_runtime.local.send_message = fake_local_send  # type: ignore[method-assign]
+    local_runtime.start_watcher = lambda *a, **k: _async(None)  # type: ignore[method-assign]
+    await handle_command(local_runtime, message("/retry", user_id=777), "/retry")
+    assert sent == [("local:x", "again")]
     await local_runtime.shutdown()
 
 
@@ -4358,6 +4372,48 @@ async def test_resume_keeps_title_pending(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_resume_local_requires_local_operator(tmp_path: Path) -> None:
+    store = Store(":memory:")
+    store.add_history(
+        conv_key="222",
+        session_id="local:s1",
+        session_url="local",
+        title="local session",
+    )
+    telegram = _FakeTelegram()
+    runtime = Bridge(
+        settings(
+            tmp_path,
+            telegram_admin_user_ids="900",
+            telegram_local_user_ids="777",
+            telegram_allowed_users="111,777,900",
+        ),
+        store,
+        _FakeDevin(),
+        telegram,
+    )  # type: ignore[arg-type]
+    calls: list[str] = []
+
+    async def state(session_id: str, **_kw: object) -> SessionState:
+        calls.append(session_id)
+        return SessionState("finished", "local session", None, [])
+
+    runtime.get_state = state  # type: ignore[method-assign]
+    await handle_command(runtime, message("/resume 1"), "/resume 1")
+    assert not calls
+    assert "local operators only" in str(telegram.sent[-1]["text"]).lower()
+
+    await handle_command(
+        runtime,
+        message("/resume 1", user_id=777),
+        "/resume 1",
+    )
+    assert calls == ["local:s1"]
+    assert store.get_conversation("222") is not None
+    await runtime.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_resume_adopts_generated_title(tmp_path: Path) -> None:
     store = Store(str(tmp_path / "resume.sqlite3"))
     store.add_history(
@@ -5209,7 +5265,7 @@ async def test_multi_options_label_starting_with_checkmark(
 async def test_multi_options_toggle_gated_for_local_session(
     tmp_path: Path,
 ) -> None:
-    # on a local session a non-admin must not flip selections an admin
+    # on a local session an outside user must not flip selections an operator
     # later submits — same host-access gate as option sends
     store = Store(":memory:")
     store.save_conversation(
@@ -5227,7 +5283,8 @@ async def test_multi_options_toggle_gated_for_local_session(
         settings(
             tmp_path,
             telegram_admin_user_ids="900",
-            telegram_allowed_users="111,900",
+            telegram_local_user_ids="777",
+            telegram_allowed_users="111,777,900",
         ),
         store,
         _FakeDevin(),
@@ -5256,15 +5313,15 @@ async def test_multi_options_toggle_gated_for_local_session(
             }
         )
 
-    # non-admin tap is refused and leaves the markup untouched
+    # outside tap is refused and leaves the markup untouched
     await tap("a", 111)
     assert telegram.answers[-1] == (
-        "Admins only — this session runs on the bridge host."
+        "Local operators only — this session runs on the bridge host."
     )
     assert telegram.markup_edits == []
 
-    # the admin's own tap still toggles
-    await tap("a", 900)
+    # a local operator's tap still toggles
+    await tap("a", 777)
     rows = telegram.markup_edits[-1]["inline_keyboard"]  # type: ignore[index]
     assert rows[0][0]["text"] == "✅ Alpha"
     await runtime.shutdown()
@@ -6382,6 +6439,55 @@ async def test_reaction_retry_stop_and_edited_message(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_local_reaction_retry_requires_local_operator(tmp_path: Path) -> None:
+    store = Store(":memory:")
+    store.save_conversation(
+        conv_key="222",
+        chat_id=222,
+        thread_id=None,
+        session_id="local:s1",
+        session_url="local",
+        title="title",
+        last_user_text="old",
+        last_user_message_id=12,
+    )
+    telegram = _FakeTelegram()
+    runtime = Bridge(
+        settings(
+            tmp_path,
+            telegram_admin_user_ids="900",
+            telegram_local_user_ids="777",
+            telegram_allowed_users="111,777,900",
+        ),
+        store,
+        _FakeDevin(),
+        telegram,
+    )  # type: ignore[arg-type]
+    sent: list[tuple[str, str]] = []
+
+    async def fake_send(session_id: str, text: str) -> None:
+        sent.append((session_id, text))
+
+    runtime.local.send_message = fake_send  # type: ignore[method-assign]
+    runtime.start_watcher = lambda *a, **k: _async(None)  # type: ignore[method-assign]
+
+    async def react(user_id: int) -> None:
+        await runtime.handle_reaction({
+            "user": {"id": user_id},
+            "chat": {"id": 222, "type": "private"},
+            "message_id": 12,
+            "old_reaction": [],
+            "new_reaction": [{"type": "emoji", "emoji": "🔁"}],
+        })
+
+    await react(111)
+    assert not sent
+    await react(777)
+    assert sent == [("local:s1", "old")]
+    await runtime.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_retry_send_failure_restarts_watcher(tmp_path: Path) -> None:
     class FailingDevin(_FakeDevin):
         async def send_message(self, _session_id: str, _text: str) -> None:
@@ -6621,7 +6727,7 @@ async def test_edited_message_correction_and_noop(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_non_admin_edit_cannot_drive_local_session(tmp_path: Path) -> None:
+async def test_local_edit_requires_local_operator(tmp_path: Path) -> None:
     store = Store(":memory:")
     store.save_conversation(
         conv_key="222",
@@ -6637,7 +6743,8 @@ async def test_non_admin_edit_cannot_drive_local_session(tmp_path: Path) -> None
         settings(
             tmp_path,
             telegram_admin_user_ids="900",
-            telegram_allowed_users="111,900",
+            telegram_local_user_ids="777",
+            telegram_allowed_users="111,777,900",
         ),
         store,
         _FakeDevin(),
@@ -6654,14 +6761,14 @@ async def test_non_admin_edit_cannot_drive_local_session(tmp_path: Path) -> None
         pass
 
     runtime.start_watcher = no_watcher  # type: ignore[method-assign]
-    # a non-admin's fresh message to this chat is rejected by the local
-    # admin gate but still records its id — the edit of that same message
+    # an outside user's fresh message to this chat is rejected by the local
+    # operator gate but still records its id — the edit of that same message
     # must not become a prompt for the host session either
     await runtime.handle_edited_message({**message("new"), "message_id": 12})
     assert not sent
-    # the same edit from an admin still goes through
+    # the same edit from a local operator still goes through
     await runtime.handle_edited_message(
-        {**message("new", user_id=900), "message_id": 12}
+        {**message("new", user_id=777), "message_id": 12}
     )
     assert sent == [("local:x", "Correction to my previous message: new")]
     await runtime.shutdown()
@@ -7882,6 +7989,49 @@ async def test_busy_turn_queue_survives_reaction_failure(tmp_path: Path) -> None
     await asyncio.gather(task, return_exceptions=True)
     runtime.watchers.pop("s1", None)
     runtime.active_watchers.pop("s1", None)
+    await runtime.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_steer_local_requires_local_operator(tmp_path: Path) -> None:
+    store = Store(":memory:")
+    store.save_conversation(
+        conv_key="222",
+        chat_id=222,
+        thread_id=None,
+        session_id="local:s1",
+        session_url="local",
+        title="title",
+    )
+    telegram = _FakeTelegram()
+    runtime = Bridge(
+        settings(
+            tmp_path,
+            telegram_admin_user_ids="900",
+            telegram_local_user_ids="777",
+            telegram_allowed_users="111,777,900",
+        ),
+        store,
+        _FakeDevin(),
+        telegram,
+    )  # type: ignore[arg-type]
+    sent: list[tuple[str, str]] = []
+
+    async def fake_send(session_id: str, text: str) -> None:
+        sent.append((session_id, text))
+
+    runtime.local.send_message = fake_send  # type: ignore[method-assign]
+    runtime.start_watcher = lambda *a, **k: _async(None)  # type: ignore[method-assign]
+    await handle_command(runtime, message("/steer hurry"), "/steer hurry")
+    assert not sent
+    assert "local operators only" in str(telegram.sent[-1]["text"]).lower()
+
+    await handle_command(
+        runtime,
+        message("/steer hurry", user_id=777),
+        "/steer hurry",
+    )
+    assert sent == [("local:s1", "hurry")]
     await runtime.shutdown()
 
 
@@ -11283,6 +11433,37 @@ async def test_think_command_sets_shows_and_resets(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_local_operator_can_tune_local_session(tmp_path: Path) -> None:
+    store = Store(":memory:")
+    store.update_chat_settings("222", platform="local")
+    telegram = _FakeTelegram()
+    runtime = Bridge(
+        settings(
+            tmp_path,
+            telegram_admin_user_ids="900",
+            telegram_local_user_ids="777",
+            telegram_allowed_users="111,777,900",
+        ),
+        store,
+        _FakeDevin(),
+        telegram,
+    )  # type: ignore[arg-type]
+    runtime.local.modes = lambda: _async(["fast", "bypass"])  # type: ignore[method-assign]
+    runtime.local.models = lambda: _async(["m1"])  # type: ignore[method-assign]
+    runtime.local.model_costs = lambda: _async({})  # type: ignore[method-assign]
+    runtime.local.model_rank = dict  # type: ignore[method-assign]
+    runtime.local.think_levels = lambda: _async(["high"])  # type: ignore[method-assign]
+
+    await handle_command(runtime, message("/mode fast", user_id=777), "/mode fast")
+    assert store.get_settings("222").devin_mode == "fast"
+    await handle_command(runtime, message("/model m1", user_id=777), "/model m1")
+    assert store.get_settings("222").local_model == "m1"
+    await handle_command(runtime, message("/think high", user_id=777), "/think high")
+    assert store.get_settings("222").thought_level == "high"
+    await runtime.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_think_command_rejects_non_local(tmp_path: Path) -> None:
     telegram = _FakeTelegram()
     runtime = Bridge(
@@ -11413,6 +11594,59 @@ async def test_commands_browser_and_run(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_commands_run_requires_local_operator(tmp_path: Path) -> None:
+    store = Store(":memory:")
+    store.save_conversation(
+        conv_key="222",
+        chat_id=222,
+        thread_id=None,
+        session_id="local:s1",
+        session_url="local",
+        title="t",
+    )
+    telegram = _FakeTelegram()
+    runtime = Bridge(
+        settings(
+            tmp_path,
+            telegram_admin_user_ids="900",
+            telegram_local_user_ids="777",
+            telegram_allowed_users="111,777,900",
+        ),
+        store,
+        _FakeDevin(),
+        telegram,
+    )  # type: ignore[arg-type]
+    sent: list[tuple[str, str]] = []
+
+    async def fake_send(session_id: str, text: str) -> None:
+        sent.append((session_id, text))
+
+    runtime.local.send_message = fake_send  # type: ignore[method-assign]
+    runtime.start_watcher = lambda *a, **k: _async(None)  # type: ignore[method-assign]
+    callback = {
+        "message": {"message_id": 44, "chat": {"id": 222, "type": "private"}},
+        "data": "cmd:r:fast",
+    }
+
+    await runtime.handle_callback({
+        **callback,
+        "id": "cmd-denied",
+        "from": {"id": 111, "is_bot": False},
+    })
+    assert not sent
+    assert "local operators only" in telegram.answers[-1].lower()
+
+    await runtime.handle_callback({
+        **callback,
+        "id": "cmd-local-operator",
+        "from": {"id": 777, "is_bot": False},
+    })
+    assert sent == [("local:s1", "/fast")]
+    assert telegram.answers[-1] == "Sent /fast"
+    await runtime.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_commands_run_needs_local_session(tmp_path: Path) -> None:
     telegram = _FakeTelegram()
     runtime = Bridge(
@@ -11439,7 +11673,17 @@ async def test_namespaced_skill_forwards_to_local_session(tmp_path: Path) -> Non
         title="t",
     )
     telegram = _FakeTelegram()
-    runtime = Bridge(settings(tmp_path), store, _FakeDevin(), telegram)  # type: ignore[arg-type]
+    runtime = Bridge(
+        settings(
+            tmp_path,
+            telegram_admin_user_ids="900",
+            telegram_local_user_ids="777",
+            telegram_allowed_users="111,777,900",
+        ),
+        store,
+        _FakeDevin(),
+        telegram,
+    )  # type: ignore[arg-type]
     sent: list[tuple[str, str]] = []
 
     async def fake_send(session_id: str, text: str) -> None:
@@ -11448,7 +11692,7 @@ async def test_namespaced_skill_forwards_to_local_session(tmp_path: Path) -> Non
     runtime.local.send_message = fake_send  # type: ignore[method-assign]
     await handle_command(
         runtime,
-        message("/ponytail:ponytail-review"),
+        message("/ponytail:ponytail-review", user_id=777),
         "/ponytail:ponytail-review",
     )
     assert sent == [("local:s1", "/ponytail:ponytail-review")]
@@ -12663,7 +12907,7 @@ def test_delete_choices_preserves_perm_prompts(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_permission_prompt_non_admin_tap_preserves_buttons(
+async def test_permission_prompt_unauthorized_tap_preserves_buttons(
     tmp_path: Path,
 ) -> None:
     store = Store(":memory:")
@@ -12680,7 +12924,8 @@ async def test_permission_prompt_non_admin_tap_preserves_buttons(
         settings(
             tmp_path,
             telegram_admin_user_ids="900",
-            telegram_allowed_users="111,900",
+            telegram_local_user_ids="777",
+            telegram_allowed_users="111,777,900",
         ),
         store,
         _FakeDevin(),
@@ -12710,8 +12955,8 @@ async def test_permission_prompt_non_admin_tap_preserves_buttons(
         if b["text"] == "Reject"
     )
 
-    # a non-admin tap must not consume the keyboard: the request stays
-    # answerable for an admin
+    # an outside tap must not consume the keyboard: the request stays
+    # answerable for a local operator
     await runtime.handle_callback({
         "id": "cb-non-admin",
         "from": {"id": 111, "is_bot": False},
@@ -12719,12 +12964,12 @@ async def test_permission_prompt_non_admin_tap_preserves_buttons(
         "data": reject,
     })
     assert not answered
-    assert "Admins only" in telegram.answers[-1]
+    assert "local operators only" in telegram.answers[-1].lower()
     assert store.get_choice(str(reject)) is not None
 
     await runtime.handle_callback({
-        "id": "cb-admin",
-        "from": {"id": 900, "is_bot": False},
+        "id": "cb-local-operator",
+        "from": {"id": 777, "is_bot": False},
         "message": {"message_id": 1, "chat": {"id": 222, "type": "group"}},
         "data": reject,
     })
@@ -12733,23 +12978,24 @@ async def test_permission_prompt_non_admin_tap_preserves_buttons(
 
 
 @pytest.mark.asyncio
-async def test_platform_local_is_admin_only(tmp_path: Path) -> None:
+async def test_platform_local_requires_local_operator(tmp_path: Path) -> None:
     telegram = _FakeTelegram()
     store = Store(":memory:")
     runtime = Bridge(
         settings(
             tmp_path,
             telegram_admin_user_ids="900",
-            telegram_allowed_users="111,900",
+            telegram_local_user_ids="777",
+            telegram_allowed_users="111,777,900",
         ),
         store,
         _FakeDevin(),
         telegram,
     )  # type: ignore[arg-type]
-    # command and settings-button paths both refuse non-admins
+    # command and settings-button paths both refuse users outside the role
     await handle_command(runtime, message("/platform local"), "/platform local")
     assert store.get_settings("222").platform is None
-    assert "admins only" in str(telegram.sent[-1]["text"]).lower()
+    assert "local operators only" in str(telegram.sent[-1]["text"]).lower()
     await runtime.handle_callback({
         "id": "cfg-p",
         "from": {"id": 111, "is_bot": False},
@@ -12757,12 +13003,26 @@ async def test_platform_local_is_admin_only(tmp_path: Path) -> None:
         "data": "cfg:platform:local",
     })
     assert store.get_settings("222").platform is None
-    assert "Admins only" in telegram.answers[-1]
+    assert "local operators only" in telegram.answers[-1].lower()
+
     await handle_command(
         runtime,
-        message("/platform local", user_id=900),
+        message("/platform local", user_id=777),
         "/platform local",
     )
+    assert store.get_settings("222").platform == "local"
+    await handle_command(
+        runtime,
+        message("/platform default", user_id=900),
+        "/platform default",
+    )
+    assert store.get_settings("222").platform is None
+    await runtime.handle_callback({
+        "id": "cfg-p-local",
+        "from": {"id": 777, "is_bot": False},
+        "message": {"message_id": 44, "chat": {"id": 222, "type": "private"}},
+        "data": "cfg:platform:local",
+    })
     assert store.get_settings("222").platform == "local"
     await runtime.shutdown()
 
@@ -12775,18 +13035,24 @@ async def test_approval_skipping_modes_are_admin_only(tmp_path: Path) -> None:
         settings(
             tmp_path,
             telegram_admin_user_ids="900",
-            telegram_allowed_users="111,900",
+            telegram_local_user_ids="777",
+            telegram_allowed_users="111,777,900",
         ),
         store,
         _FakeDevin(),
         telegram,
     )  # type: ignore[arg-type]
-    await handle_command(runtime, message("/mode bypass"), "/mode bypass")
+    # even a local operator needs full admin for unattended auto-approval
+    await handle_command(
+        runtime,
+        message("/mode bypass", user_id=777),
+        "/mode bypass",
+    )
     assert store.get_settings("222").devin_mode is None
     assert "admins only" in str(telegram.sent[-1]["text"]).lower()
     await runtime.handle_callback({
         "id": "cfg-m",
-        "from": {"id": 111, "is_bot": False},
+        "from": {"id": 777, "is_bot": False},
         "message": {"message_id": 44, "chat": {"id": 222, "type": "private"}},
         "data": "cfg:mode:smart",
     })
@@ -12807,15 +13073,17 @@ async def test_approval_skipping_modes_are_admin_only(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("data", "setting"),
+    ("data", "setting", "expected"),
     [
-        ("cfg:mode:fast", "devin_mode"),
-        ("cfg:model:m1", "local_model"),
-        ("cfg:think:high", "thought_level"),
+        ("cfg:mode:fast", "devin_mode", "fast"),
+        ("cfg:model:m1", "local_model", "m1"),
+        ("cfg:think:high", "thought_level", "high"),
+        ("cfg:rl:fallback", "rate_limit_policy", "fallback"),
+        ("cfg:rlmodel:m1", "fallback_model", "m1"),
     ],
 )
-async def test_local_config_callbacks_stay_admin_gated_after_platform_flip(
-    tmp_path: Path, data: str, setting: str
+async def test_local_config_callbacks_stay_gated_after_platform_flip(
+    tmp_path: Path, data: str, setting: str, expected: str
 ) -> None:
     # the platform can flip back to cloud while a local session is still live;
     # buttons that write straight into that session keep the host-access gate
@@ -12833,7 +13101,8 @@ async def test_local_config_callbacks_stay_admin_gated_after_platform_flip(
         settings(
             tmp_path,
             telegram_admin_user_ids="900",
-            telegram_allowed_users="111,900",
+            telegram_local_user_ids="777",
+            telegram_allowed_users="111,777,900",
         ),
         store,
         _FakeDevin(),
@@ -12848,14 +13117,29 @@ async def test_local_config_callbacks_stay_admin_gated_after_platform_flip(
     })
 
     assert getattr(store.get_settings("222"), setting) is None
-    assert "Admins only" in telegram.answers[-1]
+    assert "local operators only" in telegram.answers[-1].lower()
+
+    async def noop_live_update(*_args: object) -> None:
+        return None
+
+    runtime.local.set_mode = noop_live_update  # type: ignore[method-assign]
+    runtime.local.set_model = noop_live_update  # type: ignore[method-assign]
+    runtime.local.set_thought_level = noop_live_update  # type: ignore[method-assign]
+    await runtime.handle_callback({
+        "id": "cfg-live-local-operator",
+        "from": {"id": 777, "is_bot": False},
+        "message": {"message_id": 44, "chat": {"id": 222, "type": "private"}},
+        "data": data,
+    })
+
+    assert getattr(store.get_settings("222"), setting) == expected
     await runtime.shutdown()
 
 
 @pytest.mark.asyncio
-async def test_local_session_denied_for_non_admin(tmp_path: Path) -> None:
-    # even when an admin set platform=local, only admins may create or
-    # drive a host session — otherwise any chat member gets host access
+async def test_local_session_requires_local_operator(tmp_path: Path) -> None:
+    # even when an admin set platform=local, only local operators may create
+    # or drive a host session — otherwise any chat member gets host access
     telegram = _FakeTelegram()
     store = Store(":memory:")
     devin = _FakeDevin()
@@ -12863,7 +13147,8 @@ async def test_local_session_denied_for_non_admin(tmp_path: Path) -> None:
         settings(
             tmp_path,
             telegram_admin_user_ids="900",
-            telegram_allowed_users="111,900",
+            telegram_local_user_ids="777",
+            telegram_allowed_users="111,777,900",
         ),
         store,
         devin,
@@ -12882,12 +13167,14 @@ async def test_local_session_denied_for_non_admin(tmp_path: Path) -> None:
     )
     await runtime.handle_user_turn(message("hi"), "hi")
     assert not created
-    assert "admins only" in str(telegram.sent[-1]["text"]).lower()
-    await runtime.handle_user_turn(message("hi", user_id=900), "hi")
+    assert "local operators only" in str(telegram.sent[-1]["text"]).lower()
+
+    await runtime.handle_user_turn(message("hi", user_id=777), "hi")
     assert created
     await runtime.handle_user_turn(message("more"), "more")
     assert not sent
-    assert "admins only" in str(telegram.sent[-1]["text"]).lower()
+    assert "local operators only" in str(telegram.sent[-1]["text"]).lower()
+
     # an OPTIONS: button tap drives the session just like a typed turn
     store.add_choice("c1", "222", "local:s1", 222, "yes", 50)
     await runtime.handle_callback({
@@ -12900,9 +13187,20 @@ async def test_local_session_denied_for_non_admin(tmp_path: Path) -> None:
         "data": "c1",
     })
     assert not sent
-    assert "Admins only" in telegram.answers[-1]
-    await runtime.handle_user_turn(message("more", user_id=900), "more")
-    assert sent
+    assert "local operators only" in telegram.answers[-1].lower()
+    await runtime.handle_callback({
+        "id": "cb-opt-local",
+        "from": {"id": 777, "is_bot": False},
+        "message": {
+            "message_id": 50,
+            "chat": {"id": 222, "type": "private"},
+        },
+        "data": "c1",
+    })
+    assert sent == [("local:s1", "yes")]
+
+    await runtime.handle_user_turn(message("more", user_id=777), "more")
+    assert sent[-1] == ("local:s1", "more")
     await runtime.shutdown()
 
 

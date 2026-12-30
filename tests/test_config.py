@@ -57,3 +57,24 @@ def test_set_values_unchanged(tmp_path: Path) -> None:
         _env_file=env_file(tmp_path, "TELEGRAM_HOME_CHANNEL=-100\n")
     )
     assert config.telegram_home_channel == -100
+
+
+def test_local_operators_are_explicit_users_plus_admins(tmp_path: Path) -> None:
+    config = Settings(
+        _env_file=env_file(
+            tmp_path,
+            "TELEGRAM_ALLOWED_USERS=111:Ruben,222:Sarah\n"
+            "TELEGRAM_ADMIN_USER_IDS=111\n"
+            "TELEGRAM_LOCAL_USER_IDS=222:Sarah\n",
+        )
+    )
+    assert config.local_user_ids == frozenset({222})
+    assert config.local_operator_ids == frozenset({111, 222})
+    assert 222 not in config.admin_user_ids
+
+
+def test_local_user_ids_validate_csv(tmp_path: Path) -> None:
+    with pytest.raises(ValidationError, match="telegram_local_user_ids"):
+        Settings(
+            _env_file=env_file(tmp_path, "TELEGRAM_LOCAL_USER_IDS=not-an-id\n")
+        )

@@ -10,6 +10,16 @@ and deployment update channels.
 
 ### Added
 
+- **Local-session operators**: `TELEGRAM_LOCAL_USER_IDS` grants trusted
+  users access to `/platform local` sessions without making them bridge
+  admins. Operators can create, resume, message, retry, steer, answer
+  permission and option prompts, run local slash commands, and tune
+  mode/model/thinking/rate-limit settings; admins remain operators.
+  Approval-skipping `smart`/`bypass` modes, org secrets, user management,
+  metrics, updates, crawler toggles, and network allowlist decisions remain
+  admin-only. Reaction retries, tap-to-run command buttons, and local
+  `/resume` now enforce the same host-access gate as typed turns.
+
 - Voice-language guardrails for whisper.cpp transcription:
   `TRANSCRIPTION_ALLOWED_LANGUAGES=en,fr,he` validates auto-detected speech
   against an operator allowlist and stops whisper.cpp before decoding when the

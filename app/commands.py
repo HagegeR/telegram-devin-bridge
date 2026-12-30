@@ -482,13 +482,13 @@ async def handle_command(
         elif re.fullmatch(r"[\w.-]+", value):
             if (
                 value == "local"
-                and sender_id not in runtime.settings.admin_user_ids
+                and sender_id not in runtime.settings.local_operator_ids
             ):
                 # local sessions run devin acp on the bridge host itself
-                # with the bridge's env and filesystem — admin-only
+                # with the bridge's env and filesystem — operators only
                 await runtime.send_text(
                     message,
-                    "⛔ Local sessions run an agent on the bridge host — admins only.",
+                    "⛔ Local sessions run an agent on the bridge host — local operators only.",
                     ephemeral=True,
                 )
                 return
@@ -553,13 +553,13 @@ async def handle_command(
                 + v3_hint,
                 ephemeral=True,
             )
-        elif local and sender_id not in runtime.settings.admin_user_ids:
+        elif local and sender_id not in runtime.settings.local_operator_ids:
             # every mode mutation steers the host session — not just the
             # approval-skipping ones (a flip to ask/plan still reconfigures
-            # an admin's running agent)
+            # an operator's running agent)
             await runtime.send_text(
                 message,
-                "⛔ This chat's session runs on the bridge host — admins only.",
+                "⛔ This chat's session runs on the bridge host — local operators only.",
                 ephemeral=True,
             )
         elif value.casefold() in {"default", "off", "reset"}:
@@ -638,10 +638,10 @@ async def handle_command(
                 + "\n/model <slug> to set · /model default to reset",
                 ephemeral=True,
             )
-        elif sender_id not in runtime.settings.admin_user_ids:
+        elif sender_id not in runtime.settings.local_operator_ids:
             await runtime.send_text(
                 message,
-                "⛔ This chat's session runs on the bridge host — admins only.",
+                "⛔ This chat's session runs on the bridge host — local operators only.",
                 ephemeral=True,
             )
         elif value.casefold() in {"default", "off", "reset"}:
@@ -708,10 +708,10 @@ async def handle_command(
                 + "\n/think <level> to set · /think default to reset",
                 ephemeral=True,
             )
-        elif sender_id not in runtime.settings.admin_user_ids:
+        elif sender_id not in runtime.settings.local_operator_ids:
             await runtime.send_text(
                 message,
-                "⛔ This chat's session runs on the bridge host — admins only.",
+                "⛔ This chat's session runs on the bridge host — local operators only.",
                 ephemeral=True,
             )
         elif value.casefold() in {"default", "off", "reset"}:
@@ -1082,11 +1082,11 @@ async def handle_command(
             await runtime.send_text(message, "Nothing to retry.")
         elif (
             is_local(conversation.session_id)
-            and sender_id not in runtime.settings.admin_user_ids
+            and sender_id not in runtime.settings.local_operator_ids
         ):
             await runtime.send_text(
                 message,
-                "⛔ This session runs on the bridge host — admins only.",
+                "⛔ This session runs on the bridge host — local operators only.",
                 ephemeral=True,
             )
         else:
@@ -1102,11 +1102,11 @@ async def handle_command(
         else:
             if (
                 is_local(conversation.session_id)
-                and sender_id not in runtime.settings.admin_user_ids
+                and sender_id not in runtime.settings.local_operator_ids
             ):
                 await runtime.send_text(
                     message,
-                    "⛔ This session runs on the bridge host — admins only.",
+                    "⛔ This session runs on the bridge host — local operators only.",
                     ephemeral=True,
                 )
                 return
@@ -1158,11 +1158,11 @@ async def handle_command(
         # (/goal, /fast, /compact, /loop, skills like /ponytail:ponytail) as
         # plain prompts; forward the raw head so namespaced names and
         # arg casing survive (_parse rejects ':' and lowercases)
-        if sender_id not in runtime.settings.admin_user_ids:
+        if sender_id not in runtime.settings.local_operator_ids:
             # same host-access gate as message turns and /steer
             await runtime.send_text(
                 message,
-                "⛔ This session runs on the bridge host — admins only.",
+                "⛔ This session runs on the bridge host — local operators only.",
                 ephemeral=True,
             )
             return
@@ -1189,7 +1189,7 @@ async def handle_command(
                 suppress_prompt=True,
             )
             if conversation is None:
-                # non-admin sender or dead backend — the create path
+                # non-operator sender or dead backend — the create path
                 # already sent the reason
                 return
         try:
@@ -1338,6 +1338,17 @@ async def _resume(
         # it here could hand another chat's session to this conversation
         await runtime.send_text(
             message, "That session isn't tracked for this chat — start a new one."
+        )
+        return
+    sender_id = _int(_mapping(message.get("from")).get("id"))
+    if (
+        is_local(entry.session_id)
+        and sender_id not in runtime.settings.local_operator_ids
+    ):
+        await runtime.send_text(
+            message,
+            "⛔ This session runs on the bridge host — local operators only.",
+            ephemeral=True,
         )
         return
     state = await runtime.get_state(entry.session_id)

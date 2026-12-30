@@ -207,21 +207,21 @@ Loop every `DEVIN_POLL_SECONDS` (default 3):
 
 ### Callback (`handle_callback`)
 - Authorization: same `is_allowed` on `callback_query.from`.
-- Look up `pending_choices[data]`; if missing -> `answer_callback_query("This choice expired")`. Else `send_message(session_id, option_text)`, delete the other choices for that conv, `edit_message_reply_markup` to remove buttons and append `\n\n✅ <option_text>` via `edit_message_text` (plain fallback), `answer_callback_query`, start watcher. On a multi keyboard (a sibling `__cmd:multi:done` row exists) a plain tap instead edits the markup to flip that button between `☐`/`✅` and returns early — local-session toggles pass the same admin gate as option sends so non-admins can't steer a selection an admin later submits; tapping Done collects the ✅-marked buttons, sends their option texts joined by `", "`, then disables the keyboard with the set shown.
+- Look up `pending_choices[data]`; if missing -> `answer_callback_query("This choice expired")`. Else `send_message(session_id, option_text)`, delete the other choices for that conv, `edit_message_reply_markup` to remove buttons and append `\n\n✅ <option_text>` via `edit_message_text` (plain fallback), `answer_callback_query`, start watcher. On a multi keyboard (a sibling `__cmd:multi:done` row exists) a plain tap instead edits the markup to flip that button between `☐`/`✅` and returns early — local-session toggles pass the same operator gate as option sends so outsiders can't steer a selection an operator later submits; tapping Done collects the ✅-marked buttons, sends their option texts joined by `", "`, then disables the keyboard with the set shown.
 - `answer_callback_query` is best-effort on stale taps: Telegram's `query is too old` rejection (queries older than ~1min, or updates replayed after a restart) is logged as a warning instead of taking the handler's error path; other errors still propagate.
 
 ### Commands (`commands.py`) – reply in the same conv/thread
 - `/start`, `/help` – list commands (`/help` collapses the command list per section; prefers a `sendRichMessage` `blocks` payload of `details` blocks, falling back to HTML `<blockquote expandable>` when rich messages are unavailable).
 - `/new [title]` – archive current conv mapping (keep history), store a pending title, reply `◆ New conversation: <title>\nSend your first message to start Devin.` — no Devin call; the next user message creates the session with that title.
 - `/sessions` – up to 200 from `session_history` for this conv, numbered with title + status (fetch status for each, tolerate errors), mark active with `*`; on `platform=local` chats the CLI's own session DB (`session/list`) is merged in so dormant untracked sessions appear as `dormant (local)` without being woken, and `/resume <n>` numbers against the same merged list. Session urls collapse into a `details` rich block or an HTML `<blockquote expandable>` fallback (dropped when the reply would exceed ~4000 chars; an `…and N older sessions` note reports what trimming omitted).
-- `/resume <n>` – set that history entry as active (`last_event_id` = id of its latest devin_message so no replay), reply `Resumed: <title> <url>`.
+- `/resume <n>` – set that history entry as active (`last_event_id` = id of its latest devin_message so no replay), reply `Resumed: <title> <url>`. Local entries require a local operator because resuming loads the host session.
 - `/status` – active session: title, `status_enum` (plus the v3 `status_detail` reason when it adds information), url; session id, raw `status_detail`, ACUs consumed, `updated_at`, and every PR url in a `details` rich block or an HTML `<blockquote expandable>` fallback (dropped when the reply would exceed ~4000 chars; oversized titles are truncated to fit). Fetches metadata only (`fetch_messages=False`, one API round trip) — unlike `/resume` and the watcher it never reads `state.messages`. `/usage` renders its daily breakdown as a rich `table` block with the same fallback.
 - `/stop` – terminate active session via `DELETE` (confirm with an inline keyboard "Terminate | Cancel" using the same `pending_choices` mechanism but with `option_text` starting `__cmd:terminate:<session_id>`; handle_callback must special-case `__cmd:` prefixes). After terminate, clear active mapping.
 - `/playbook` – list playbooks (numbered, title only); `/playbook <n> [text]` – create session with that `playbook_id`, prompt = preamble + (text or "Run this playbook."), becomes active.
 - `/retry` – resend the last user text stored on the conversation (add column `last_user_text`).
 - `/repos [a/b,c/d]` – per-chat repo restriction for new sessions (`/repos all` resets). Names are validated against `DevinClient.repos()` — the org's connected repos from `GET /v3beta1/organizations/{org}/repositories`, cached 5 min; an empty fetch means "couldn't verify" and is accepted. The `/settings` 📂 Repos submenu toggles repos from that same list (✓ marks selected, "all repos" resets; names whose callback would exceed Telegram's 64-byte `callback_data` cap are skipped).
 - `/platform [name]` – per-chat session placement for new sessions: an outpost pool name or a hosted platform label, passed as `platform` to the v3 create-session call (`/platform default` resets to the org default; v1 deployments warn-and-ignore). Also surfaced as the 🖥 Platform row in `/settings`, whose submenu lists every platform label + outpost pool the org accepts — enumerated by `DevinClient.platforms()` by parsing the create-session 400 body once (same trick as `devin_modes()`'s 422 probe).
-  - `/platform local` (prototype, **admins only**) routes new sessions to
+  - `/platform local` (prototype, **local operators only**) routes new sessions to
     a **local-CLI
     backend** (`app/local.py`): each session is a `devin acp` subprocess on
     the bridge host speaking ACP JSON-RPC over stdio (`initialize` +
@@ -315,7 +315,7 @@ Loop every `DEVIN_POLL_SECONDS` (default 3):
     until <reset> UTC and retry` schedules a resend at the reset time,
     `Switch to a different model` opens the model menu and resends once
     the user picks. A per-chat policy can answer instead of the user:
-    the 🚦 Rate limit `/settings` row (local chats only, admin-gated
+    the 🚦 Rate limit `/settings` row (local chats only, operator-gated
     like the model pick) offers `ask` (the buttons, the default),
     `wait` (the resend is scheduled at the reset time on its own) and
     `fallback` (the ↪ Fallback model row's pick — or the CLI default
@@ -427,21 +427,25 @@ Loop every `DEVIN_POLL_SECONDS` (default 3):
     served as garbled HTML reports, and marker-looking lines inside
     code fences or `DETAILS:`/`SUGGEST:` bodies are quoted content,
     not commands.
-    The whole backend is an admin privilege tier: setting
-    `platform=local`, creating or messaging a local session (message
-    turns, `/steer`, `/retry`, forwarded slash commands), and picking an
-    approval-skipping mode (`bypass`, `smart`) all require the sender to
-    be in `TELEGRAM_ADMIN_USER_IDS` (that includes OPTIONS: button
-    taps and mode/model/thinking-level changes, which steer the host
-    session) — a deployment with no admins configured cannot use local
+    The backend's host-control surface is a local-operator privilege
+    tier: operators are `TELEGRAM_LOCAL_USER_IDS` plus every admin
+    (`TELEGRAM_ADMIN_USER_IDS`, including its allowed-user fallback).
+    Setting `platform=local`, creating, resuming, or messaging a local
+    session (message turns, edits, reaction retries, `/steer`, `/retry`,
+    forwarded slash commands, tap-to-run `/commands` buttons), and
+    changing mode/model/thinking/rate-limit settings all require the
+    sender to be an operator — that includes OPTIONS: button taps and
+    permission decisions, which steer the host session. Picking an
+    approval-skipping mode (`bypass`, `smart`) still requires a full
+    admin because it removes the human approval boundary. A deployment
+    with neither admins nor explicit local users cannot use local
     sessions at all. `/new` suspends the running local session's
     process rather than leaving a detached agent on the host; the
     persisted session stays resumable.
     `session/request_permission` prompts are surfaced as inline-keyboard
     buttons (`__cmd:perm:<b64url-json-request-id>:<option>` choices —
     the request id may be an int or any string, so it is encoded
-    verbatim — restricted to
-    `TELEGRAM_ADMIN_USER_IDS` when configured) and the picked option
+    verbatim — restricted to local operators) and the picked option
     is written back to the acp process; when the prompt can't be sent
     (no conversation, send failure) the request **fails closed** — the
     reject option is picked, or the ACP `cancelled` outcome when no
@@ -460,9 +464,9 @@ Loop every `DEVIN_POLL_SECONDS` (default 3):
     exits, even on cancellation, so probes never accumulate in
     `devin list`) and apply live via
     `session/set_mode` (reset maps to the CLI default `accept-edits`);
-    mode changes on a `platform=local` chat are admin-only in `/mode`
-    and the `cfg:mode` submenu, and approval-skipping modes (`bypass`,
-    `smart`) are admin-only everywhere;
+    mode changes on a `platform=local` chat are operator-only in
+    `/mode` and the `cfg:mode` submenu, and approval-skipping modes
+    (`bypass`, `smart`) are admin-only everywhere;
     the submenu and `/mode` listing show the CLI's display names and
     descriptions (`mode` configOption options, e.g. `Smart — auto-approves
     safe actions`).
@@ -519,7 +523,7 @@ Loop every `DEVIN_POLL_SECONDS` (default 3):
     failure clears the marker and flushes the queue rather than
     parking messages behind nothing. Queued fragments never merge
     across senders: a coalesced batch carries the last fragment's
-    identity, and the local admin gate trusts that identity.
+    identity, and the local operator gate trusts that identity.
     `running` also covers work the CLI does with no `session/prompt`
     in flight: on-chain commands like `/compact` return `end_turn` in
     milliseconds and then run inside the CLI, and background
@@ -566,7 +570,7 @@ Loop every `DEVIN_POLL_SECONDS` (default 3):
   ephemeral fallback can't leak them to a group. In-memory only, reset on
   restart, and never persisted or attributed per chat.
 - `/sethome` – store chat/thread as home (allowed users only). Reply confirms.
-- `/commands` – category → command browser for local CLI slash commands (tap-to-run needs an active local session; browsing works on any chat).
+- `/commands` – category → command browser for local CLI slash commands (tap-to-run needs an active local session and a local operator; browsing works on any chat).
 - `/think [level]` – per-chat `thought_level` for local sessions (`/think default` resets; applied to the running session via `session/set_config_option`).
 - Unknown `/cmd` – forwarded to the active local session as a CLI slash command when the conversation is local (👀 ack + watcher); on a chat configured `/platform local` with no active conversation it also creates a local session first, running `SYSTEM_PREAMBLE` as a hidden first turn (suppressed per-turn, awaited before the command is sent, since the CLI only treats a prompt as a slash command when it is the whole prompt, and the preamble's own reply must never reach Telegram) and then forwarding the `/cmd` as the first visible turn. Dispatch runs these under the per-conversation lock so two racing commands can't both see "no session" and spawn orphan ACP processes. On any other chat it stays "Unknown command; /help".
 
