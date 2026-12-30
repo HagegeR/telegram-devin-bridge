@@ -70,6 +70,7 @@ DEVIN_SESSION_INSTRUCTIONS="Style every reply like a shipped product, not a chat
 | `TELEGRAM_ALLOWED_CHAT_IDS` | no | empty | |
 | `TELEGRAM_ALLOW_ALL_USERS` | no | `false` | |
 | `TELEGRAM_ADMIN_USER_IDS` | no | falls back to `TELEGRAM_ALLOWED_USERS` | Can approve access requests, `/users`/`/revoke`, and `/update`. |
+| `TELEGRAM_LOCAL_USER_IDS` | no | empty | `id` or `id:label` entries allowed to drive `/platform local` host sessions and approve their permission prompts without bridge-admin rights. Entries still need normal bridge access. Admins are always included; approval-skipping modes stay admin-only. Root-only, never admin-settable. |
 
 With allow-all disabled, an empty user/chat allowlist denies access and sends
 the requester their user ID once for onboarding; admins approve via `/users`.

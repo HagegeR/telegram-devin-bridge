@@ -1271,7 +1271,7 @@ class Bridge:
             ):
                 # a merged batch carries the last fragment's sender — mixing
                 # senders would deliver one user's text under another's
-                # identity, and the local admin gate trusts that identity
+                # identity, and the local operator gate trusts that identity
                 group = []
             if not group:
                 groups.append(group)
@@ -1469,7 +1469,7 @@ class Bridge:
                 for (_, label), cid in zip(options, choice_ids)
             ]
         }
-        who = " — admins decide" if self.settings.admin_user_ids else ""
+        who = " — local operators decide" if self.settings.local_operator_ids else ""
         try:
             results = await self.telegram.send_markdown(
                 conv.chat_id,
@@ -1768,13 +1768,13 @@ class Bridge:
             conversation is not None
             and is_local(conversation.session_id)
             and _int(_mapping(message.get("from")).get("id"))
-            not in self.settings.admin_user_ids
+            not in self.settings.local_operator_ids
         ):
             # a local session executes agent turns on the bridge host —
-            # only admins may drive one, whoever owns the chat
+            # only operators may drive one, whoever owns the chat
             await self.send_text(
                 message,
-                "⛔ This chat's session runs on the bridge host — admins only.",
+                "⛔ This chat's session runs on the bridge host — local operators only.",
                 silent=True,
             )
             return
@@ -1938,12 +1938,12 @@ class Bridge:
         conv_settings = self.store.get_settings(conv_key)
         if conv_settings.platform == "local":
             sender_id = _int(_mapping(message.get("from")).get("id"))
-            if sender_id not in self.settings.admin_user_ids:
+            if sender_id not in self.settings.local_operator_ids:
                 # the local backend runs devin acp on the bridge host —
-                # admin-only, regardless of who configured the chat
+                # operator-only, regardless of who configured the chat
                 await self.send_text(
                     message,
-                    "⛔ Local sessions run on the bridge host — admins only.",
+                    "⛔ Local sessions run on the bridge host — local operators only.",
                     silent=True,
                 )
                 return None
@@ -2252,6 +2252,7 @@ class Bridge:
                     callback_message,
                     conv_key,
                     data,
+                    user_id=user_id,
                 )
                 return
             if data.startswith("more:"):
@@ -2320,13 +2321,13 @@ class Bridge:
             ):
                 if (
                     is_local(session_id)
-                    and user_id not in self.settings.admin_user_ids
+                    and user_id not in self.settings.local_operator_ids
                 ):
-                    # toggles steer the shared selection an admin later
+                    # toggles steer the shared selection an operator later
                     # submits — same host-access gate as option sends
                     await self.telegram.answer_callback_query(
                         callback_id,
-                        "Admins only — this session runs on the bridge host.",
+                        "Local operators only — this session runs on the bridge host.",
                     )
                     return
                 # a tap on a multi keyboard flips the option's ✅ in
@@ -2380,15 +2381,12 @@ class Bridge:
             elif option == "__cmd:cancel":
                 updated = "Cancelled."
             elif option.startswith("__cmd:perm:"):
-                # host actions are admin decisions when admins are
-                # configured — another group member must not approve
-                # what the requester meant to reject
-                if (
-                    self.settings.admin_user_ids
-                    and user_id not in self.settings.admin_user_ids
-                ):
+                # host actions are local-operator decisions — another group
+                # member must not approve what the requester meant to reject
+                if user_id not in self.settings.local_operator_ids:
                     await self.telegram.answer_callback_query(
-                        callback_id, "Admins only — permission decisions are restricted."
+                        callback_id,
+                        "Local operators only — permission decisions are restricted.",
                     )
                     return
                 enc, _, option_id = option[len("__cmd:perm:"):].partition(":")
@@ -2451,13 +2449,13 @@ class Bridge:
             else:
                 if (
                     is_local(session_id)
-                    and user_id not in self.settings.admin_user_ids
+                    and user_id not in self.settings.local_operator_ids
                 ):
                     # option taps drive the session like a typed turn —
                     # same host-access gate as messages
                     await self.telegram.answer_callback_query(
                         callback_id,
-                        "Admins only — this session runs on the bridge host.",
+                        "Local operators only — this session runs on the bridge host.",
                     )
                     return
                 recovery = self.local.rate_limit_choice(session_id, option)
@@ -2487,8 +2485,8 @@ class Bridge:
                     updated = f"✅ {option}"
             # only this keyboard's rows, and only now — an unrelated
             # prompt (another permission request, a confirm) stays
-            # answerable, and deleting above the admin gate would let a
-            # non-admin tap expire the prompt for the admins
+            # answerable, and deleting above the operator gate would let
+            # an outside tap expire the prompt for the operators
             if callback_message_id is not None:
                 self.store.delete_choices_for_message(conv_key, callback_message_id)
             else:
@@ -2596,7 +2594,13 @@ class Bridge:
             return
         async with self._lock(conversation.conv_key):
             if "🔁" in added and conversation.last_user_text:
-                if self._rate_limited(_int(user.get("id"))):
+                user_id = _int(user.get("id"))
+                if (
+                    is_local(conversation.session_id)
+                    and user_id not in self.settings.local_operator_ids
+                ):
+                    return
+                if self._rate_limited(user_id):
                     return
                 await self._react(chat_id, message_id, "👀")
                 await self.retry_conversation(
@@ -2671,9 +2675,9 @@ class Bridge:
         if (
             is_local(conversation.session_id)
             and _int(_mapping(message.get("from")).get("id"))
-            not in self.settings.admin_user_ids
+            not in self.settings.local_operator_ids
         ):
-            # same gate as fresh messages: a rejected non-admin text still
+            # same gate as fresh messages: a rejected non-operator text still
             # recorded its message id on the conversation, and Telegram
             # lets its author edit it — without this check the edit turns
             # into a prompt for a session that executes on the bridge host
@@ -3460,6 +3464,8 @@ class Bridge:
         callback_message: Mapping[str, object],
         conv_key: str,
         data: str,
+        *,
+        user_id: int,
     ) -> None:
         chat_id = _int(_mapping(callback_message.get("chat")).get("id"))
         message_id = _int(callback_message.get("message_id"))
@@ -3487,6 +3493,12 @@ class Bridge:
             if conversation is None or not is_local(conversation.session_id):
                 await self.telegram.answer_callback_query(
                     callback_id, "Needs a running local session"
+                )
+                return
+            if user_id not in self.settings.local_operator_ids:
+                await self.telegram.answer_callback_query(
+                    callback_id,
+                    "Local operators only — this session runs on the bridge host.",
                 )
                 return
             try:
@@ -3818,14 +3830,24 @@ class Bridge:
                     default_playbook=None if value == "none" else value,
                 )
             elif field == "mode":
-                if user_id not in self.settings.admin_user_ids and (
-                    value in APPROVAL_SKIPPING_MODES or self._steers_local(conv_key)
+                if (
+                    value in APPROVAL_SKIPPING_MODES
+                    and user_id not in self.settings.admin_user_ids
                 ):
-                    # modes steer the host session — approval-skipping
-                    # ones even on cloud chats (they set for later)
+                    # approval-skipping modes stay full-admin even for local
+                    # operators: they remove the human approval boundary
                     await self.telegram.answer_callback_query(
                         callback_id,
-                        "Admins only — modes steer the local host session.",
+                        "Admins only — approval-skipping modes are restricted.",
+                    )
+                    return
+                if (
+                    self._steers_local(conv_key)
+                    and user_id not in self.settings.local_operator_ids
+                ):
+                    await self.telegram.answer_callback_query(
+                        callback_id,
+                        "Local operators only — modes steer the local host session.",
                     )
                     return
                 self.store.update_chat_settings(
@@ -3842,10 +3864,13 @@ class Bridge:
                     except (KeyError, RuntimeError):
                         pass
             elif field == "model":
-                if self._steers_local(conv_key) and user_id not in self.settings.admin_user_ids:
+                if (
+                    self._steers_local(conv_key)
+                    and user_id not in self.settings.local_operator_ids
+                ):
                     await self.telegram.answer_callback_query(
                         callback_id,
-                        "Admins only — models steer the local host session.",
+                        "Local operators only — models steer the local host session.",
                     )
                     return
                 self.store.update_chat_settings(
@@ -3878,11 +3903,11 @@ class Bridge:
                     return
                 if (
                     self._steers_local(conv_key)
-                    and user_id not in self.settings.admin_user_ids
+                    and user_id not in self.settings.local_operator_ids
                 ):
                     await self.telegram.answer_callback_query(
                         callback_id,
-                        "Admins only — this steers the local host session.",
+                        "Local operators only — this steers the local host session.",
                     )
                     return
                 self.store.update_chat_settings(
@@ -3892,11 +3917,11 @@ class Bridge:
             elif field == "rlmodel":
                 if (
                     self._steers_local(conv_key)
-                    and user_id not in self.settings.admin_user_ids
+                    and user_id not in self.settings.local_operator_ids
                 ):
                     await self.telegram.answer_callback_query(
                         callback_id,
-                        "Admins only — models steer the local host session.",
+                        "Local operators only — models steer the local host session.",
                     )
                     return
                 self.store.update_chat_settings(
@@ -3904,10 +3929,13 @@ class Bridge:
                     fallback_model=None if value == "default" else value,
                 )
             elif field == "think":
-                if self._steers_local(conv_key) and user_id not in self.settings.admin_user_ids:
+                if (
+                    self._steers_local(conv_key)
+                    and user_id not in self.settings.local_operator_ids
+                ):
                     await self.telegram.answer_callback_query(
                         callback_id,
-                        "Admins only — thinking levels steer the local host session.",
+                        "Local operators only — thinking levels steer the local host session.",
                     )
                     return
                 self.store.update_chat_settings(
@@ -3942,11 +3970,11 @@ class Bridge:
             elif field == "platform":
                 if (
                     value == "local"
-                    and user_id not in self.settings.admin_user_ids
+                    and user_id not in self.settings.local_operator_ids
                 ):
                     await self.telegram.answer_callback_query(
                         callback_id,
-                        "Admins only — local runs on the bridge host.",
+                        "Local operators only — local runs on the bridge host.",
                     )
                     return
                 self.store.update_chat_settings(

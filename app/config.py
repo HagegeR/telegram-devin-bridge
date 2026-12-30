@@ -95,6 +95,7 @@ class Settings(BaseSettings):
     admin_env_path: str = ".env"
     bot_username: str | None = None
     telegram_admin_user_ids: str = ""
+    telegram_local_user_ids: str = ""
     transcription_api_key: str | None = None
     transcription_base_url: str = "https://api.openai.com/v1"
     transcription_backend: str = "api"
@@ -213,6 +214,7 @@ class Settings(BaseSettings):
             ("telegram_allowed_users", "allowed_users"),
             ("telegram_free_response_chats", "free_response_chats"),
             ("telegram_admin_user_ids", "admin_user_ids"),
+            ("telegram_local_user_ids", "local_user_ids"),
         ):
             try:
                 getattr(self, property_name)
@@ -296,6 +298,14 @@ class Settings(BaseSettings):
     @property
     def admin_user_ids(self) -> frozenset[int]:
         return self._csv_ints(self.telegram_admin_user_ids) or self.allowed_users
+
+    @property
+    def local_user_ids(self) -> frozenset[int]:
+        return self._csv_ints(self.telegram_local_user_ids)
+
+    @property
+    def local_operator_ids(self) -> frozenset[int]:
+        return self.local_user_ids | self.admin_user_ids
 
     @property
     def admin_env_keys(self) -> frozenset[str]:
